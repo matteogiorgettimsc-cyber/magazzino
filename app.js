@@ -3,7 +3,7 @@
 (function () {
 'use strict';
 
-const VERSIONE = '1.36.0';
+const VERSIONE = '1.37.0';
 
 /* =========================================================
    Utilità
@@ -4883,6 +4883,7 @@ let inviandoSC = false;
 async function inviaSpeseClienti() {
   if (inviandoSC || !syncAttiva() || !(S.meta.speseClienti || []).length) return;
   inviandoSC = true;
+  let tuttoOk = false;
   try {
     for (const voce of [...S.meta.speseClienti]) {
       if (voce.spesa) await scriviSpesaCliente(voce);   // voce della 1.34.0, con la spesa già pronta
@@ -4890,13 +4891,23 @@ async function inviaSpeseClienti() {
       const chiave = voce.id || voce.spesa.id;
       await setMeta('speseClienti', (S.meta.speseClienti || []).filter(x => !((x.id || (x.spesa && x.spesa.id)) === chiave && (x.v || 0) === (voce.v || 0))));
     }
+    tuttoOk = true;
   } catch (e) { console.warn('spese dei clienti: riprovo al prossimo giro', e); }
-  finally { inviandoSC = false; if (current.name === 'impostazioni') render(); }
+  finally {
+    inviandoSC = false; if (current.name === 'impostazioni') render();
+    // arrivata un'altra spesa (o una correzione) mentre si mandava: parte subito, senza aspettare il giro (dalla 1.37.0)
+    if (tuttoOk && (S.meta.speseClienti || []).length) setTimeout(inviaSpeseClienti, 300);
+  }
+}
+/* la scheda del cliente è cambiata: l'app sul suo telefono lo vede con una lettura sola e rilegge le spese (dalla 1.37.0) */
+async function segnaSchedaCambiata(codice) {
+  try { await chiamaFs('/clienti/' + codice + '?updateMask.fieldPaths=aggiornato&currentDocument.exists=true', { fields: fsObj({ aggiornato: new Date().toISOString() }) }, 'PATCH'); }
+  catch (e) { /* scheda che non c'è: niente da segnare */ }
 }
 /* la spesa com'è adesso sul dispositivo: se non ha più righe si toglie dalla scheda del cliente */
 async function rimandaSpesa({ codice, id, data }) {
   const vs = venditeSpesa(id);
-  if (!vs.length) { await chiamaFs('/clienti/' + codice + '/spese/' + id, null, 'DELETE'); return; }
+  if (!vs.length) { await chiamaFs('/clienti/' + codice + '/spese/' + id, null, 'DELETE'); await segnaSchedaCambiata(codice); return; }
   const buono = (vs.find(v => v.buonoSpesa) || {}).buonoSpesa || null;
   const spesa = { id, data: vs[0].data || data, righe: vs.map(rigaPunti), buonoUsato: buono };
   const c = Punti.puntiSpesa(spesa);
@@ -4921,7 +4932,9 @@ async function scriviSpesaCliente({ codice, spesa }) {
         await chiamaFs('/' + am.name.split('/documents/')[1] + '?updateMask.fieldPaths=amiche', { fields: fsObj({ amiche: [...lista, { data: spesa.data, ruolo: 'invita', codice }] }) }, 'PATCH');
     }
     await chiamaFs(base + '?updateMask.fieldPaths=amiche&updateMask.fieldPaths=amicaPremiata', { fields: fsObj({ amiche: [...(sch.amiche || []), ...(am ? [{ data: spesa.data, ruolo: 'invitata' }] : [])], amicaPremiata: true }) }, 'PATCH');
+    if (am) await segnaSchedaCambiata(am.name.split('/').pop());
   }
+  await segnaSchedaCambiata(codice);
 }
 /* la spesa aperta, in cima al Banco, con le sue righe */
 function cartaSpesa() {
@@ -4984,20 +4997,23 @@ A['spesa-buono-togli'] = async () => { const s = S.meta.spesaCliente; if (!s) re
 function calcolaVetrina() {
   const oggi = todayISO(), conf = confTessere(), lun = Punti.util.lunedi(oggi), mese = oggi.slice(0, 7);
   const voce = (p, extra = {}) => { const pr = prezzoVendita(p); return { id: p.id, nome: p.nome, prezzoCent: pr == null ? null : Math.round(pr * 100), unita: isSfuso(p) ? (inLitri(p) ? 'l' : 'kg') : 'pz', categoria: catDi(p) || '', foto: p.fotoVetrina || null, ...extra }; };
-  const giorniDi = p => { const l = lottiFEFO(p.id).find(x => x.scadenza && x.scadenza >= oggi); return l ? Punti.util.giorniTra(oggi, l.scadenza) : null; };
+  // la confezione che scade prima, tra quelle non scadute e non «gestite» (in sconto, in vista, usate in laboratorio: dalla 1.37.0 non vanno in vetrina)
+  const lottoDi = p => lottiFEFO(p.id).find(x => x.scadenza && x.scadenza >= oggi && !x.gestito) || null;
+  const giorniDi = p => { const l = lottoDi(p); return l ? Punti.util.giorniTra(oggi, l.scadenza) : null; };
+  const scadeDi = p => { const l = lottoDi(p); return l ? l.scadenza : null; };
   const ultimi = [], salvali = [], bottega = [];
   for (const p of S.prodotti.values()) {
     if (prezzoVendita(p) == null) continue;
     const g = giorniDi(p);
-    if (g != null && g <= 10) ultimi.push(voce(p, { giorni: g, ppe: 4 }));
-    else if (g != null && g <= 30) salvali.push(voce(p, { giorni: g, ppe: 3 }));
+    if (g != null && g <= 10) ultimi.push(voce(p, { giorni: g, scade: scadeDi(p), ppe: 4 }));
+    else if (g != null && g <= 30) salvali.push(voce(p, { giorni: g, scade: scadeDi(p), ppe: 3 }));
     else if (eBottega(p)) bottega.push(voce(p, { ppe: 2 }));
   }
   const perGiorni = (a, b) => a.giorni - b.giorni || a.nome.localeCompare(b.nome, 'it');
   ultimi.sort(perGiorni); salvali.sort(perGiorni); bottega.sort((a, b) => a.nome.localeCompare(b.nome, 'it'));
   const missioni = [], R = Punti.REGOLE.missioni, mi = id => R.find(x => x.id === id);
   const ps = prodotto((conf.settimanali || {})[lun]);
-  if (ps) missioni.push({ tipo: 'settimana', titolo: mi('settimana').titolo, testo: mi('settimana').testo, punti: mi('settimana').punti, prodotti: [voce(ps, { giorni: giorniDi(ps) })] });
+  if (ps) missioni.push({ tipo: 'settimana', titolo: mi('settimana').titolo, testo: mi('settimana').testo, punti: mi('settimana').punti, prodotti: [voce(ps, { giorni: giorniDi(ps), scade: scadeDi(ps) })] });
   const dm = prodotto((conf.dolciMese || {})[mese]);
   if (dm) missioni.push({ tipo: 'dolce', titolo: mi('dolce').titolo, testo: mi('dolce').testo, punti: mi('dolce').punti, prodotti: [voce(dm)] });
   const pani = [...S.prodotti.values()].filter(p => eBottega(p) && /\bPANE\b/i.test(p.nome || '') && prezzoVendita(p) != null).sort((a, b) => a.nome.localeCompare(b.nome, 'it'));
@@ -5006,7 +5022,9 @@ function calcolaVetrina() {
 }
 let vetrinaTentata = 0;
 async function pubblicaVetrina({ forza = false } = {}) {
-  if (!syncAttiva() || (!forza && Date.now() - vetrinaTentata < 120000)) return false;
+  if (!syncAttiva()) return false;
+  const attesa = 10000 - (Date.now() - vetrinaTentata);   // 1.37.0: al massimo ogni 10 secondi (prima 2 minuti); si scrive solo se è cambiata
+  if (!forza && attesa > 0) { if (!pubblicaVetrina.t) pubblicaVetrina.t = setTimeout(() => { pubblicaVetrina.t = null; pubblicaVetrina().catch(e => console.warn('vetrina', e)); }, attesa); return false; }
   vetrinaTentata = Date.now();
   const v = calcolaVetrina(), firma = JSON.stringify(v);
   if (!forza && firma === S.meta.vetrinaFirma && Date.now() - (S.meta.vetrinaQuando || 0) < 6 * 3600000) return false;

@@ -13,7 +13,7 @@
     valoreBuonoCent: 500,      // 5 €
     spesaMinimaBuonoCent: 4000, // il buono si usa su una spesa di almeno 40 €
     puntiTolti: 5,             // nella spesa con il buono si tolgono 5 punti
-    iscrizione: 20,
+    iscrizione: 10,
     amicaChiInvita: 30,
     amicaInvitata: 20,
     giornoAvviso: 25,
