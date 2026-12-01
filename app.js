@@ -3,7 +3,7 @@
 (function () {
 'use strict';
 
-const VERSIONE = '1.37.0';
+const VERSIONE = '1.38.0';
 
 /* =========================================================
    Utilità
@@ -4281,7 +4281,7 @@ async function accedi(email, password) {
     if (/API.?KEY/i.test(m)) throw new Error('La chiave del progetto (apiKey) non è giusta');
     throw new Error('Accesso non riuscito' + (m ? ': ' + m : ''));
   }
-  return { idToken: j.idToken, refreshToken: j.refreshToken, exp: Date.now() + (+j.expiresIn || 3600) * 1000, email: (j.email || email).toLowerCase() };
+  return { idToken: j.idToken, refreshToken: j.refreshToken, exp: Date.now() + (+j.expiresIn || 3600) * 1000, email: (j.email || email).toLowerCase(), uid: j.localId || null };
 }
 /* il "biglietto" di accesso dura un'ora: si rinnova da solo, senza chiedere niente */
 async function tokenValido() {
@@ -4295,7 +4295,7 @@ async function tokenValido() {
     const e = new Error(r.status >= 400 && r.status < 500 ? 'Accesso scaduto: ricollega questo dispositivo in Impostazioni' : 'Il server non risponde');
     e.accesso = r.status >= 400 && r.status < 500; throw e;
   }
-  const n = { ...a, idToken: j.id_token, refreshToken: j.refresh_token || a.refreshToken, exp: Date.now() + (+j.expires_in || 3600) * 1000 };
+  const n = { ...a, idToken: j.id_token, refreshToken: j.refresh_token || a.refreshToken, exp: Date.now() + (+j.expires_in || 3600) * 1000, uid: j.user_id || a.uid || null };
   await setMeta('syncAuth', n);
   return n.idToken;
 }
@@ -4442,6 +4442,7 @@ async function giro() {
       SYNC.stato = 'ok'; SYNC.msg = ''; SYNC.ultimo = Date.now();
       if (n || SYNC.ridisegna) aggiornaVista();
     } while (SYNC.ancora && ++volte < 3);
+    await caricaRegole();   // regole dei punti (dalla 1.38.0): al massimo ogni 5 minuti
     inviaSpeseClienti();
     pubblicaVetrina().catch(e => console.warn('vetrina', e));
   } catch (e) {
@@ -4462,7 +4463,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) giro
 function aggiornaVista() {
   aggiornaBadge();
   const ae = document.activeElement;
-  if (modal.open || ['prodotto', 'fornitore', 'impostazioni', 'chiusura'].includes(current.name) || (ae && ae.matches && ae.matches('input,textarea,select'))) { SYNC.ridisegna = true; return; }
+  if (modal.open || ['prodotto', 'fornitore', 'impostazioni', 'chiusura', 'regole'].includes(current.name) || (ae && ae.matches && ae.matches('input,textarea,select'))) { SYNC.ridisegna = true; return; }
   render();
 }
 function testoStato() {
@@ -4602,6 +4603,8 @@ routes.impostazioni = () => {
     ${cardNotifiche()}
     ${cardFoglio()}
     ${cardTessere()}
+    ${cardRegole()}
+    ${cardSicurezza()}
     <div class="card"><h2>Catalogo</h2>
       <dl class="kv"><dt>Prodotti</dt><dd>${S.prodotti.size}</dd><dt>Fornitori</dt><dd>${S.fornitori.size}</dd><dt>Con codice a barre</dt><dd>${[...S.prodotti.values()].filter(p => (p.codici || []).length).length}</dd><dt>Confezioni in negozio</dt><dd>${lottiAttivi().length}</dd></dl>
       <button class="btn block" type="button" data-act="import-catalogo">Carica catalogo dai listini</button>
@@ -4797,16 +4800,19 @@ function rigaPunti(v) {
   return r;
 }
 const venditeSpesa = id => [...S.vendite.values()].filter(v => v.spesa === id && v.tipo === 'vendita' && v.qta > 0).sort((a, b) => a.creato - b.creato);
+/* l'ora in cui è cominciata una spesa (la prima riga): le regole dei punti sono quelle di quel momento (dalla 1.38.0) */
+const inizioSpesa = vs => vs.length ? Math.min(...vs.map(v => v.creato || Date.now())) : Date.now();
+const euroTondi = cent => fmtEuro(cent / 100).replace(',00', '');
 /* il premio di una riga, scritto per chi è in cassa */
 function premioRiga(v) {
   if (!v.spesa || v.tipo !== 'vendita') return '';
-  const r = rigaPunti(v), x = Punti.puntiPerEuro(r, v.data);
-  const t = [x === 4 ? '×4 ultimi giorni' : x === 3 ? '×3 Salvali tu' : x === 2 ? '×2 bottega' : '×1'];
+  const r = rigaPunti(v), cat = Punti.categoria(r, v.data, Punti.regoleAl(inizioSpesa(venditeSpesa(v.spesa)))), x = cat.ppe;
+  const t = ['×' + x + ({ ultimi: ' ultimi giorni', salvali: ' Salvali tu', bottega: ' bottega', tutti: '' })[cat.tipo]];
   if (r.prodottoSettimana) t.push('prodotto della settimana');
   if (r.dolceDelMese) t.push('dolce del mese');
   if (r.pane) t.push('pane');
   if (r.senzaPrezzo) return ' <span class="premio no">senza prezzo: 0 punti</span>';
-  return ' ' + t.map((s, i) => `<span class="premio ${i === 0 ? 'x' + x : 'm'}">${esc(s)}</span>`).join(' ');
+  return ' ' + t.map((s, i) => `<span class="premio ${i === 0 ? 'x' + ({ ultimi: 4, salvali: 3, bottega: 2, tutti: 1 })[cat.tipo] : 'm'}">${esc(s)}</span>`).join(' ');
 }
 
 async function apriSpesa(codice) {
@@ -4846,7 +4852,7 @@ async function chiudiSpesa(motivo = 'fine') {
   // il buono e la tessera restano scritti sulle righe: servono per ricalcolare la spesa se poi si corregge
   const daSegnare = vs.filter(v => (v.buonoSpesa || null) !== (s.buono || null) || v.tessera !== s.codice);
   if (daSegnare.length) await saveMany('vendite', daSegnare.map(v => ({ ...v, tessera: s.codice, buonoSpesa: s.buono || null })));
-  const c = Punti.puntiSpesa({ data: s.data, righe: vs.map(rigaPunti), buonoUsato: s.buono || null });
+  const c = Punti.puntiSpesa({ data: s.data, quando: inizioSpesa(vs), righe: vs.map(rigaPunti), buonoUsato: s.buono || null });
   await segnaSpesaCliente(s.id, s.codice, s.data);
   toast(`${motivo === 'tempo' ? 'Spesa chiusa dopo 5 minuti senza scansioni' : 'Spesa chiusa'}: ${c.punti} punti alla tessera ${leggibileTessera(s.codice)}`, { ms: 6000 });
   if (current.name === 'banco') render();
@@ -4909,7 +4915,7 @@ async function rimandaSpesa({ codice, id, data }) {
   const vs = venditeSpesa(id);
   if (!vs.length) { await chiamaFs('/clienti/' + codice + '/spese/' + id, null, 'DELETE'); await segnaSchedaCambiata(codice); return; }
   const buono = (vs.find(v => v.buonoSpesa) || {}).buonoSpesa || null;
-  const spesa = { id, data: vs[0].data || data, righe: vs.map(rigaPunti), buonoUsato: buono };
+  const spesa = { id, data: vs[0].data || data, quando: inizioSpesa(vs), righe: vs.map(rigaPunti), buonoUsato: buono };
   const c = Punti.puntiSpesa(spesa);
   await scriviSpesaCliente({ codice, spesa: { ...spesa, punti: c.punti, totaleCent: c.totaleCent, chiusa: new Date().toISOString(), dispositivo: S.meta.syncDev || '' } });
 }
@@ -4939,27 +4945,27 @@ async function scriviSpesaCliente({ codice, spesa }) {
 /* la spesa aperta, in cima al Banco, con le sue righe */
 function cartaSpesa() {
   const s = S.meta.spesaCliente; if (!s) return '';
-  const vs = venditeSpesa(s.id), c = Punti.puntiSpesa({ data: s.data, righe: vs.map(rigaPunti), buonoUsato: s.buono });
+  const vs = venditeSpesa(s.id), c = Punti.puntiSpesa({ data: s.data, quando: inizioSpesa(vs), righe: vs.map(rigaPunti), buonoUsato: s.buono }), R = Punti.REGOLE;
   const sch = s.scheda, buoni = sch ? sch.buoni : [];
   const info = s.stato === 'carico' ? 'Leggo la scheda del cliente…' : s.stato === 'scollegato' ? 'Dispositivo non collegato: i punti partono quando lo colleghi'
     : s.stato === 'errore' ? 'Scheda non letta (internet?): i punti si scrivono lo stesso' : sch.nuova ? 'Tessera nuova: la scheda si crea con questa spesa'
-    : `Nel barattolo ${sch.nelBarattolo} punti${buoni.length ? ` · ${buoni.length === 1 ? 'ha un buono da 5 €' : `ha ${buoni.length} buoni da 5 €`}` : ''}`;
+    : `Nel barattolo ${sch.nelBarattolo} punti${buoni.length ? ` · ${buoni.length === 1 ? `ha un buono da ${euroTondi(buoni[0].valoreCent || R.valoreBuonoCent)}` : `ha ${buoni.length} buoni`}` : ''}`;
   const righe = [...vs].reverse().map(v => rigaVendita(v)).join('');
   return `<section class="card spesa-cliente" aria-label="Spesa del cliente">
     <div class="sc-top"><div><div class="sc-lab">Spesa con la tessera</div><div class="sc-cod">${esc(leggibileTessera(s.codice))}</div></div><div class="sc-punti"><b>${c.punti}</b><span>punti</span></div></div>
     <div class="faint small">${vs.length === 1 ? '1 riga' : vs.length + ' righe'} · ${fmtEuro(c.totaleCent / 100)}</div>
     <div class="faint small">${esc(info)}</div>
     ${righe ? `<div class="list sc-righe">${righe}</div>` : '<div class="faint small">Scansiona i prodotti del cliente.</div>'}
-    ${s.buono ? `<div class="notice green"><span class="spacer"><b>Buono da 5 € usato:</b> batti lo sconto in cassa. In questa spesa si tolgono 5 punti.</span><button class="btn small" type="button" data-act="spesa-buono-togli">Togli</button></div>`
-      : buoni.length ? (c.totaleCent >= Punti.REGOLE.spesaMinimaBuonoCent ? `<button class="btn block" type="button" data-act="spesa-buono">Usa il buono da 5 €</button>` : `<div class="faint small">Il buono si usa da 40 € di spesa.</div>`) : ''}
+    ${s.buono ? `<div class="notice green"><span class="spacer"><b>Buono da ${euroTondi(((buoni.find(b => b.id === s.buono) || {}).valoreCent) || R.valoreBuonoCent)} usato:</b> batti lo sconto in cassa. In questa spesa si tolgono ${R.puntiTolti} punti.</span><button class="btn small" type="button" data-act="spesa-buono-togli">Togli</button></div>`
+      : buoni.length ? (c.totaleCent >= R.spesaMinimaBuonoCent ? `<button class="btn block" type="button" data-act="spesa-buono">Usa il buono da ${euroTondi(buoni[0].valoreCent || R.valoreBuonoCent)}</button>` : `<div class="faint small">Il buono si usa da ${euroTondi(R.spesaMinimaBuonoCent)} di spesa.</div>`) : ''}
     <button class="btn primary block" type="button" data-act="spesa-fine">Fine spesa</button></section>`;
 }
 /* una spesa chiusa, nell'elenco del Banco: un blocco solo che si apre */
 function datiSpesaChiusa(vs) {
   const ord = [...vs].sort((a, b) => b.creato - a.creato), valide = vs.filter(v => v.tipo === 'vendita' && v.qta > 0);
   const buono = (vs.find(v => v.buonoSpesa) || {}).buonoSpesa || null, cod = (vs.find(v => v.tessera) || {}).tessera;
-  const c = Punti.puntiSpesa({ data: vs[0].data, righe: valide.map(rigaPunti), buonoUsato: buono });
   const tot = vs.reduce((t, v) => t + (importo(v) || 0), 0), inizio = Math.min(...vs.map(v => v.creato));
+  const c = Punti.puntiSpesa({ data: vs[0].data, quando: inizio, righe: valide.map(rigaPunti), buonoUsato: buono });
   return { ord, valide, buono, cod, c, tot, inizio };
 }
 /* la spesa appena chiusa, in alto al Banco finché non si scansiona il prodotto dopo (dalla 1.35.1) */
@@ -4989,13 +4995,13 @@ function elencoBanco(resto, tutte, vend = true, salta = null) {
 }
 setInterval(() => { const s = S.meta && S.meta.spesaCliente; if (s && Date.now() - s.ultimo >= SPESA_MS) inCoda(() => chiudiSpesa('tempo')); }, 15000);
 A['spesa-fine'] = () => inCoda(() => chiudiSpesa('fine'));
-A['spesa-buono'] = async () => { const s = S.meta.spesaCliente; if (!s || !s.scheda || !s.scheda.buoni.length) return; await setMeta('spesaCliente', { ...s, buono: s.scheda.buoni[0].id, ultimo: Date.now() }); render(); toast('Buono usato: batti lo sconto di 5 € in cassa'); };
+A['spesa-buono'] = async () => { const s = S.meta.spesaCliente; if (!s || !s.scheda || !s.scheda.buoni.length) return; await setMeta('spesaCliente', { ...s, buono: s.scheda.buoni[0].id, ultimo: Date.now() }); render(); toast(`Buono usato: batti lo sconto di ${euroTondi(s.scheda.buoni[0].valoreCent || Punti.REGOLE.valoreBuonoCent)} in cassa`); };
 A['spesa-buono-togli'] = async () => { const s = S.meta.spesaCliente; if (!s) return; await setMeta('spesaCliente', { ...s, buono: null, ultimo: Date.now() }); render(); };
 
 /* --- vetrina per l'app clienti (dalla 1.35.0): missioni, ultimi giorni ×4, «Salvali tu» ×3, «Nostra produzione» ×2 ---
    Si pubblica su Firebase in vetrina/oggi dopo ogni giro di sincronizzazione, solo se è cambiata (o ogni 6 ore). */
 function calcolaVetrina() {
-  const oggi = todayISO(), conf = confTessere(), lun = Punti.util.lunedi(oggi), mese = oggi.slice(0, 7);
+  const oggi = todayISO(), conf = confTessere(), lun = Punti.util.lunedi(oggi), mese = oggi.slice(0, 7), RV = Punti.REGOLE;   // le regole di adesso (dalla 1.38.0 si cambiano)
   const voce = (p, extra = {}) => { const pr = prezzoVendita(p); return { id: p.id, nome: p.nome, prezzoCent: pr == null ? null : Math.round(pr * 100), unita: isSfuso(p) ? (inLitri(p) ? 'l' : 'kg') : 'pz', categoria: catDi(p) || '', foto: p.fotoVetrina || null, ...extra }; };
   // la confezione che scade prima, tra quelle non scadute e non «gestite» (in sconto, in vista, usate in laboratorio: dalla 1.37.0 non vanno in vetrina)
   const lottoDi = p => lottiFEFO(p.id).find(x => x.scadenza && x.scadenza >= oggi && !x.gestito) || null;
@@ -5004,10 +5010,12 @@ function calcolaVetrina() {
   const ultimi = [], salvali = [], bottega = [];
   for (const p of S.prodotti.values()) {
     if (prezzoVendita(p) == null) continue;
-    const g = giorniDi(p);
-    if (g != null && g <= 10) ultimi.push(voce(p, { giorni: g, scade: scadeDi(p), ppe: 4 }));
-    else if (g != null && g <= 30) salvali.push(voce(p, { giorni: g, scade: scadeDi(p), ppe: 3 }));
-    else if (eBottega(p)) bottega.push(voce(p, { ppe: 2 }));
+    // il gruppo è la regola che dà più punti, come alla cassa; in vetrina solo se dà più di «tutti i prodotti»
+    const g = giorniDi(p), cat = Punti.categoria({ bottega: eBottega(p), scadenza: scadeDi(p) }, oggi, RV);
+    if (cat.ppe <= RV.ppe.tutti) continue;
+    if (cat.tipo === 'ultimi') ultimi.push(voce(p, { giorni: g, scade: scadeDi(p), ppe: cat.ppe }));
+    else if (cat.tipo === 'salvali') salvali.push(voce(p, { giorni: g, scade: scadeDi(p), ppe: cat.ppe }));
+    else if (cat.tipo === 'bottega') bottega.push(voce(p, { ppe: cat.ppe }));
   }
   const perGiorni = (a, b) => a.giorni - b.giorni || a.nome.localeCompare(b.nome, 'it');
   ultimi.sort(perGiorni); salvali.sort(perGiorni); bottega.sort((a, b) => a.nome.localeCompare(b.nome, 'it'));
@@ -5084,6 +5092,241 @@ A['foto-togli'] = async el => {
   catch (e) { toast('Foto non tolta: ' + e.message, { err: true }); }
 };
 /* Impostazioni: prodotto della settimana, dolce del mese, vetrina */
+/* ---------- Regole dei punti (dalla 1.38.0) ----------
+   Le cambia il negozio da Impostazioni › Regole dei punti, con un PIN uguale per tutti i telefoni (in dati/sys~pinRegole,
+   solo l'impronta SHA-256 con il sale). Ogni cambio è una versione in regole/punti con l'ora d'inizio: vale da subito,
+   e le spese già fatte restano con le regole di prima (punti.js). Le leggono il Magazzino e l'app clienti. */
+let regoleLette = 0, REG_SBLOCCO = 0, pinSbagliati = 0, pinFermoFino = 0;
+function applicaRegole() { Punti.impostaRegole((S.meta.regolePunti || {}).versioni || []); }
+async function caricaRegole(forza = false) {
+  if (!syncAttiva() || (!forza && Date.now() - regoleLette < 300000)) return;
+  regoleLette = Date.now();
+  try {
+    const d = await chiamaFs('/regole/punti', null, 'GET');
+    const versioni = d ? (daFsObj(d.fields).versioni || []) : [];
+    if (JSON.stringify(versioni) !== JSON.stringify((S.meta.regolePunti || {}).versioni || [])) {
+      await setMeta('regolePunti', { versioni, letto: Date.now() }); applicaRegole(); aggiornaVista();
+    }
+  } catch (e) { regoleLette = 0; console.warn('regole dei punti', e); }
+}
+const esaPin = async (pin, sale) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(sale + ':' + pin)))].map(x => x.toString(16).padStart(2, '0')).join('');
+async function leggiPin() { const d = await chiamaFs('/dati/sys~pinRegole', null, 'GET'); return d ? daFsObj(d.fields) : null; }
+async function scriviPin(pin) {
+  const a = new Uint8Array(16); crypto.getRandomValues(a);
+  const sale = [...a].map(x => x.toString(16).padStart(2, '0')).join('');
+  await chiamaFs('/dati/sys~pinRegole', { fields: fsObj({ sale, hash: await esaPin(pin, sale), aggiornato: new Date().toISOString(), dispositivo: S.meta.syncDev || '' }) }, 'PATCH');
+}
+const dataOra = ms => new Date(ms).toLocaleString('it-IT', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+const NOMI_REGOLE = [
+  ['ppe.tutti', 'Tutti i prodotti (punti per euro)'], ['ppe.bottega', 'Fatto in bottega (punti per euro)'], ['ppe.salvali', '«Salvali tu» (punti per euro)'], ['ppe.ultimi', 'Ultimi giorni (punti per euro)'],
+  ['giorniSalvali', '«Salvali tu»: scade entro (giorni)'], ['giorniUltimi', 'Ultimi giorni: scade entro (giorni)'],
+  ['sogliaBuono', 'Punti per un buono'], ['valoreBuonoCent', 'Valore del buono', 'euro'], ['spesaMinimaBuonoCent', 'Spesa minima per usarlo', 'euro'], ['puntiTolti', 'Punti tolti nella spesa con il buono'],
+  ['giornoAvviso', 'Avviso «ti mancano…» dal giorno'], ['iscrizione', 'Benvenuto (iscrizione)'], ['amicaChiInvita', 'Amica: a chi invita'], ['amicaInvitata', 'Amica: all’amica'],
+  ['m.settimana.punti', 'Prodotto della settimana: punti'], ['m.settimana.serve', 'Prodotto della settimana: settimane'], ['m.pane.punti', 'Pane della settimana: punti'], ['m.pane.serve', 'Pane: giorni nella settimana'], ['m.dolce.punti', 'Dolce del mese: punti']
+];
+const valoreRegola = (R, k) => { const p = k.split('.'); if (p[0] === 'm') return (R.missioni.find(x => x.id === p[1]) || {})[p[2]]; return p.length === 2 ? R[p[0]][p[1]] : R[k]; };
+const mostraRegola = (R, [k, , tipo]) => tipo === 'euro' ? euroTondi(valoreRegola(R, k)) : String(valoreRegola(R, k));
+const differenzeRegole = (a, b) => NOMI_REGOLE.filter(([k]) => valoreRegola(a, k) !== valoreRegola(b, k)).map(n => `${n[1]}: ${mostraRegola(a, n)} → ${mostraRegola(b, n)}`);
+function cardRegole() {
+  const R = Punti.REGOLE, vers = Punti.versioni(), ult = vers[vers.length - 1];
+  return `<div class="card"><h2>Regole dei punti</h2>
+    <dl class="kv"><dt>Punti per euro</dt><dd>${R.ppe.tutti} · bottega ${R.ppe.bottega} · Salvali tu ${R.ppe.salvali} · ultimi giorni ${R.ppe.ultimi}</dd>
+      <dt>Buono</dt><dd>${euroTondi(R.valoreBuonoCent)} ogni ${R.sogliaBuono} punti, su una spesa da ${euroTondi(R.spesaMinimaBuonoCent)}</dd><dt>Benvenuto</dt><dd>${R.iscrizione} punti</dd></dl>
+    <div class="faint small">${ult ? `Ultimo cambio: ${esc(dataOra(ult.dal))}` : 'Sono le regole di partenza.'} Si cambiano da qualsiasi telefono del negozio con il PIN, e valgono da subito.</div>
+    <button class="btn block" type="button" data-act="regole-apri">Cambia le regole (PIN)</button></div>`;
+}
+routes.regole = () => {
+  const titolo = 'Regole dei punti';
+  if (!syncAttiva()) return { title: titolo, back: '#impostazioni', html: '<div class="card"><p>Per le regole dei punti il dispositivo deve essere collegato (Impostazioni › Sincronizzazione).</p></div>' };
+  if (Date.now() > REG_SBLOCCO) { setTimeout(() => vai('#impostazioni'), 0); return { title: titolo, html: '' }; }
+  const R = Punti.REGOLE, m = id => R.missioni.find(x => x.id === id), L = Punti.LIMITI;
+  const n = (id, et, val, lim, { suff = '', step = 1, nota = '' } = {}) => `<label class="field">${et}<span style="display:flex;gap:8px;align-items:center"><input type="number" inputmode="decimal" id="${id}" value="${val}" min="${lim[0]}" max="${lim[1]}" step="${step}" style="max-width:130px">${suff ? `<span class="faint">${suff}</span>` : ''}</span>${nota ? `<span class="hint">${nota}</span>` : ''}</label>`;
+  const vers = Punti.versioni().slice().reverse(), doc = ((S.meta.regolePunti || {}).versioni || []).slice().reverse();
+  return { title: titolo, back: '#impostazioni', html: `
+    <div class="notice"><span class="spacer">Ogni cambio vale <b>da subito</b>, per le spese da adesso. Le spese già fatte restano con le regole di prima. L'app dei clienti lo vede entro un minuto.</span></div>
+    <div class="card"><h2>Punti per ogni euro</h2>
+      ${n('rTutti', 'Tutti i prodotti', R.ppe.tutti, L['ppe.tutti'])}${n('rBott', 'Fatto in bottega (fornitore «Nostra produzione»)', R.ppe.bottega, L['ppe.bottega'])}
+      ${n('rSalv', '«Salvali tu»', R.ppe.salvali, L['ppe.salvali'])}${n('rUlt', 'Ultimi giorni', R.ppe.ultimi, L['ppe.ultimi'])}
+      <div class="faint small">Se a un prodotto valgono due regole, vale quella che dà più punti.</div></div>
+    <div class="card"><h2>Scadenze</h2>
+      ${n('rGS', '«Salvali tu»: la confezione scade entro', R.giorniSalvali, L.giorniSalvali, { suff: 'giorni' })}
+      ${n('rGU', 'Ultimi giorni: la confezione scade entro', R.giorniUltimi, L.giorniUltimi, { suff: 'giorni', nota: 'Deve essere meno dei giorni di «Salvali tu».' })}</div>
+    <div class="card"><h2>Il buono</h2>
+      ${n('rSoglia', 'Punti nel mese per un buono', R.sogliaBuono, L.sogliaBuono, { suff: 'punti' })}
+      ${n('rValore', 'Valore del buono', R.valoreBuonoCent / 100, [L.valoreBuonoCent[0] / 100, L.valoreBuonoCent[1] / 100], { suff: '€', step: 0.5 })}
+      ${n('rMinimo', 'Si usa su una spesa di almeno', R.spesaMinimaBuonoCent / 100, [0, L.spesaMinimaBuonoCent[1] / 100], { suff: '€', step: 1 })}
+      ${n('rTolti', 'Nella spesa con il buono si tolgono', R.puntiTolti, L.puntiTolti, { suff: 'punti' })}
+      ${n('rAvviso', 'Avviso «ti mancano… punti» dal giorno del mese', R.giornoAvviso, L.giornoAvviso)}</div>
+    <div class="card"><h2>Punti regalo</h2>
+      ${n('rIscr', 'Benvenuto, quando ci si iscrive', R.iscrizione, L.iscrizione, { suff: 'punti' })}
+      ${n('rAmA', '«Porta un’amica»: a chi invita', R.amicaChiInvita, L.amicaChiInvita, { suff: 'punti' })}
+      ${n('rAmB', '«Porta un’amica»: all’amica, alla prima spesa', R.amicaInvitata, L.amicaInvitata, { suff: 'punti' })}</div>
+    <div class="card"><h2>Missioni del mese</h2>
+      ${n('rMsP', 'Prodotto della settimana: punti', m('settimana').punti, L['missioni.punti'], { suff: 'punti' })}${n('rMsN', 'comprato in quante settimane del mese', m('settimana').serve, L['missioni.serve.settimana'], { suff: 'settimane' })}
+      ${n('rMpP', 'Pane della settimana: punti', m('pane').punti, L['missioni.punti'], { suff: 'punti' })}${n('rMpN', 'comprato in quanti giorni della stessa settimana', m('pane').serve, L['missioni.serve.pane'], { suff: 'giorni' })}
+      ${n('rMdP', 'Dolce del mese: punti', m('dolce').punti, L['missioni.punti'], { suff: 'punti' })}</div>
+    <div class="card">
+      <button class="btn primary block" type="button" data-act="regole-salva">Salva: valgono da subito</button>
+      <button class="btn block" type="button" data-act="regole-partenza">Torna alle regole di partenza</button>
+      <button class="btn block" type="button" data-act="regole-pin">Cambia il PIN</button></div>
+    <div class="card"><h2>Cambi fatti</h2>${vers.length ? `<div class="list">${vers.map((v, i) => `<div class="item"><div class="main"><div class="name">${esc(dataOra(v.dal))}</div><div class="sub">${esc((doc[i] && doc[i].nota) || '')}${doc[i] && doc[i].dispositivo ? ' · ' + esc(doc[i].dispositivo) : ''}</div></div></div>`).join('')}</div>` : '<div class="faint small">Nessun cambio: sono le regole di partenza.</div>'}</div>` };
+};
+function leggiModuloRegole() {
+  const v = id => Number(String(($('#' + id) || {}).value || '').replace(',', '.'));
+  return Punti.completaRegole({
+    ppe: { tutti: v('rTutti'), bottega: v('rBott'), salvali: v('rSalv'), ultimi: v('rUlt') }, giorniSalvali: v('rGS'), giorniUltimi: v('rGU'),
+    sogliaBuono: v('rSoglia'), valoreBuonoCent: Math.round(v('rValore') * 100), spesaMinimaBuonoCent: Math.round(v('rMinimo') * 100), puntiTolti: v('rTolti'), giornoAvviso: v('rAvviso'),
+    iscrizione: v('rIscr'), amicaChiInvita: v('rAmA'), amicaInvitata: v('rAmB'),
+    missioni: [{ id: 'settimana', punti: v('rMsP'), serve: v('rMsN') }, { id: 'pane', punti: v('rMpP'), serve: v('rMpN') }, { id: 'dolce', punti: v('rMdP'), serve: 1 }]
+  });
+}
+async function salvaRegole(valori, nota) {
+  try {
+    const d = await chiamaFs('/regole/punti', null, 'GET');
+    const versioni = d ? (daFsObj(d.fields).versioni || []) : [];
+    const pulite = JSON.parse(JSON.stringify(valori)); pulite.missioni = pulite.missioni.map(({ id, punti, serve }) => ({ id, punti, serve }));
+    versioni.push({ dal: Date.now(), valori: pulite, dispositivo: S.meta.syncDev || '', nota });
+    await chiamaFs('/regole/punti', { fields: fsObj({ versioni, aggiornato: new Date().toISOString() }) }, 'PATCH');
+    await setMeta('regolePunti', { versioni, letto: Date.now() }); applicaRegole(); regoleLette = Date.now();
+    vetrinaTentata = 0; pubblicaVetrina({ forza: true }).catch(e => console.warn('vetrina', e));
+    toast('Regole salvate: valgono da subito'); render(true);
+  } catch (e) { toast('Regole non salvate: ' + e.message, { err: true }); }
+}
+A['regole-salva'] = async () => {
+  if (Date.now() > REG_SBLOCCO) { toast('Riapri le regole con il PIN', { err: true }); return vai('#impostazioni'); }
+  const nuove = leggiModuloRegole(), diff = differenzeRegole(Punti.REGOLE, nuove);
+  if (!diff.length) return toast('Nessun cambio da salvare');
+  if (!await confirmBox(diff.join(' · ') + '. Valgono da subito per le spese da adesso.', { ok: 'Salva', title: 'Cambiare le regole?' })) return;
+  await salvaRegole(nuove, diff.join(' · '));
+};
+A['regole-partenza'] = async () => {
+  if (Date.now() > REG_SBLOCCO) return vai('#impostazioni');
+  const diff = differenzeRegole(Punti.REGOLE, Punti.BASE);
+  if (!diff.length) return toast('Sono già le regole di partenza');
+  if (!await confirmBox(diff.join(' · ') + '.', { ok: 'Torna a quelle', title: 'Tornare alle regole di partenza?' })) return;
+  await salvaRegole(Punti.BASE, 'Regole di partenza: ' + diff.join(' · '));
+};
+A['regole-apri'] = async () => {
+  if (!syncAttiva()) return toast('Prima collega il dispositivo (Sincronizzazione)', { err: true });
+  if (Date.now() < REG_SBLOCCO) return vai('#regole');
+  let pin;
+  try { pin = await leggiPin(); } catch (e) { return toast('Per le regole serve internet: ' + e.message, { err: true }); }
+  if (!pin) return finestraNuovoPin(false);
+  openModal(`${mhead('Regole dei punti')}<form id="fPin" class="stack"><label class="field">PIN<input type="password" inputmode="numeric" autocomplete="off" id="pinIn" required></label>
+    <div class="faint small" id="pinErr" aria-live="polite"></div><button class="btn primary block" type="submit">Apri</button>
+    <button class="btn block" type="button" data-act="regole-pin-perso">PIN dimenticato</button></form>`, b => {
+    const inp = b.querySelector('#pinIn'), err = b.querySelector('#pinErr'); inp.focus();
+    b.querySelector('#fPin').onsubmit = async e => {
+      e.preventDefault();
+      if (Date.now() < pinFermoFino) { err.textContent = 'Troppi tentativi: riprova tra qualche secondo.'; return; }
+      if (await esaPin(inp.value.trim(), pin.sale) === pin.hash) { pinSbagliati = 0; REG_SBLOCCO = Date.now() + 10 * 60000; closeModal(); vai('#regole'); }
+      else { pinSbagliati++; if (pinSbagliati >= 5) { pinFermoFino = Date.now() + 30000; pinSbagliati = 0; } err.textContent = 'PIN sbagliato.'; inp.value = ''; inp.focus(); }
+    };
+  });
+};
+function finestraNuovoPin(cambio) {
+  openModal(`${mhead(cambio ? 'Nuovo PIN' : 'Scegli il PIN delle regole')}<form id="fPinN" class="stack">
+    <p class="muted small">${cambio ? '' : 'Serve per aprire le regole dei punti da qualsiasi telefono del negozio. '}Da 4 a 8 cifre.</p>
+    <label class="field">PIN<input type="password" inputmode="numeric" autocomplete="new-password" id="pin1" required></label>
+    <label class="field">Scrivilo di nuovo<input type="password" inputmode="numeric" autocomplete="new-password" id="pin2" required></label>
+    <div class="faint small" id="pinErr" aria-live="polite"></div><button class="btn primary block" type="submit">Salva il PIN</button></form>`, b => {
+    b.querySelector('#pin1').focus();
+    b.querySelector('#fPinN').onsubmit = async e => {
+      e.preventDefault();
+      const p1 = b.querySelector('#pin1').value.trim(), p2 = b.querySelector('#pin2').value.trim(), err = b.querySelector('#pinErr');
+      if (!/^\d{4,8}$/.test(p1)) { err.textContent = 'Solo cifre, da 4 a 8.'; return; }
+      if (p1 !== p2) { err.textContent = 'I due PIN non sono uguali.'; return; }
+      try { await scriviPin(p1); } catch (x) { err.textContent = 'PIN non salvato: ' + x.message; return; }
+      REG_SBLOCCO = Date.now() + 10 * 60000; closeModal(); toast('PIN salvato'); vai('#regole');
+    };
+  });
+}
+A['regole-pin'] = () => { if (Date.now() > REG_SBLOCCO) return vai('#impostazioni'); finestraNuovoPin(true); };
+A['regole-pin-perso'] = () => {
+  const email = (S.meta.syncAuth || {}).email || '';
+  openModal(`${mhead('PIN dimenticato')}<form id="fPinP" class="stack"><p class="muted small">Scrivi la password dell'account del negozio (${esc(email)}), poi scegli un PIN nuovo.</p>
+    <label class="field">Password<input type="password" id="pwN" required autocomplete="current-password"></label>
+    <div class="faint small" id="pinErr" aria-live="polite"></div><button class="btn primary block" type="submit">Continua</button></form>`, b => {
+    b.querySelector('#pwN').focus();
+    b.querySelector('#fPinP').onsubmit = async e => {
+      e.preventDefault();
+      try { await accedi(email, b.querySelector('#pwN').value); } catch (x) { b.querySelector('#pinErr').textContent = x.message; return; }
+      finestraNuovoPin(true);
+    };
+  });
+};
+
+/* ---------- Sicurezza di Firebase (dalla 1.38.0): regole che riconoscono il negozio dal codice (UID) del suo account ---------- */
+function uidNegozio() {
+  const a = S.meta.syncAuth; if (!a) return null;
+  let u = a.uid;
+  if (!u) try { const p = JSON.parse(atob(String(a.idToken).split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))); u = p.user_id || p.sub; } catch (e) { u = null; }
+  return u && /^[A-Za-z0-9_-]{6,128}$/.test(u) ? u : null;
+}
+function regoleFirestore(uid) {
+  return `rules_version = '2';
+// Regole di Firestore del progetto ${syncConf().projectId} (Magazzino, Foglio Google, Lavoro e app clienti).
+// Fatte dal Magazzino ${VERSIONE} il ${todayISO()}. Si incollano nella console di Firebase: Firestore Database → Regole → Pubblica.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // IL NEGOZIO: solo l'account del negozio (${(S.meta.syncAuth || {}).email || 'laspesasfusa@gmail.com'}), riconosciuto dal suo codice UID, legge e scrive tutto.
+    match /{document=**} {
+      allow read, write: if request.auth != null && request.auth.uid == '${uid}';
+    }
+
+    // I CLIENTI (app «La Spesa Sfusa per te»): senza password si vede solo la scheda di una tessera,
+    // conoscendone il codice. Niente elenchi delle tessere, niente magazzino.
+    match /clienti/{codice} {
+      allow get: if codice.matches('LSS[A-Z0-9]{8}');
+      // l'iscrizione: una volta sola, senza punti (le spese e i punti li scrive solo il negozio)
+      allow create: if codice.matches('LSS[A-Z0-9]{8}')
+        && request.resource.data.keys().hasOnly(['iscrittoIl', 'codiceAmica', 'invitatoDa'])
+        && request.resource.data.iscrittoIl is string
+        && request.resource.data.iscrittoIl.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}')
+        && request.resource.data.codiceAmica is string
+        && request.resource.data.codiceAmica.matches('AMI[A-Z0-9]{5}')
+        && (!('invitatoDa' in request.resource.data)
+            || (request.resource.data.invitatoDa is string && request.resource.data.invitatoDa.matches('AMI[A-Z0-9]{5}')));
+
+      // le spese della tessera (le scrive il Magazzino)
+      match /spese/{spesa} {
+        allow read: if codice.matches('LSS[A-Z0-9]{8}');
+      }
+    }
+
+    // LA VETRINA (Promozioni) e le foto dei prodotti: le scrive il Magazzino, le leggono tutti, una alla volta
+    match /vetrina/{doc} {
+      allow get: if true;
+    }
+    match /vetrinaFoto/{prodotto} {
+      allow get: if true;
+    }
+
+    // LE REGOLE DEI PUNTI: le cambia il negozio (Magazzino › Impostazioni › Regole dei punti, con il PIN), le leggono le app
+    match /regole/{doc} {
+      allow get: if true;
+    }
+  }
+}
+`;
+}
+function cardSicurezza() {
+  if (!syncAttiva()) return '';
+  const uid = uidNegozio();
+  return `<div class="card"><h2>Sicurezza di Firebase</h2>
+    <p class="muted small">Le regole di Firebase decidono chi legge e scrive i dati. Queste riconoscono il negozio dal codice del suo account, non solo dall'email, e lasciano ai clienti solo la loro tessera, la vetrina e le regole dei punti.</p>
+    <dl class="kv"><dt>Account</dt><dd>${esc((S.meta.syncAuth || {}).email || '')}</dd><dt>Codice (UID)</dt><dd style="word-break:break-all">${uid ? esc(uid) : 'non letto: ricollega il dispositivo'}</dd></dl>
+    ${uid ? `<button class="btn block" type="button" data-act="regole-fs-copia">Copia le regole di Firebase</button>
+    <div class="faint small">Poi, nella console di Firebase: Firestore Database › Regole › cancella tutto › incolla › Pubblica.</div>` : ''}</div>`;
+}
+A['regole-fs-copia'] = async () => {
+  const uid = uidNegozio(); if (!uid) return;
+  const t = regoleFirestore(uid);
+  try { await navigator.clipboard.writeText(t); toast('Regole copiate: incollale nella console di Firebase', { ms: 6000 }); }
+  catch (e) { openModal(`${mhead('Regole di Firebase')}<p class="muted small">Tieni premuto sul testo › Seleziona tutto › Copia.</p><textarea readonly style="width:100%;min-height:55vh;font-family:monospace;font-size:12px">${esc(t)}</textarea>`); }
+};
+
 function cardTessere() {
   const conf = confTessere(), oggi = todayISO(), lun = Punti.util.lunedi(oggi), lun2 = Punti.util.lunedi(piuGiorni(7)), mese = oggi.slice(0, 7), dopo = Punti.util.lunedi(piuGiorni(35)).slice(0, 7);
   const nomeP = id => { const p = id && prodotto(id); return p ? esc(p.nome) : '<span class="faint">da scegliere</span>'; };
@@ -5856,7 +6099,7 @@ A.senza = () => { };
    ========================================================= */
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installPrompt = e; if (['home', 'impostazioni'].includes(current.name)) render(); });
 async function init() {
-  try { db = await openDB(); await loadAll(); }
+  try { db = await openDB(); await loadAll(); applicaRegole(); }
   catch (e) { $('#view').innerHTML = `<div class="notice red">Non riesco ad aprire i dati sul telefono: ${esc(e.message)}</div>`; return; }
   rebuildCodeIndex();
   try { await migraSprechi(); } catch (e) { }
