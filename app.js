@@ -3,7 +3,7 @@
 (function () {
 'use strict';
 
-const VERSIONE = '1.38.0';
+const VERSIONE = '1.39.0';
 
 /* =========================================================
    Utilità
@@ -1976,6 +1976,50 @@ function leggiChiusura(b) {
   if (CH.frutta.trim() && d.fr == null) return { errore: 'La frutta e verdura non è un numero: non salvato' };
   return { salva: () => salvaChiusura(d) };
 }
+/* ---------- clienti con la tessera in un giorno (dalla 1.39.0): per la Chiusura e lo Storico di cassa ----------
+   Si calcolano dalle vendite (non si salvano a parte), così restano giusti anche dopo le correzioni. */
+function primeSpeseTessere() {
+  const m = new Map();
+  for (const v of S.vendite.values()) if (v.tessera && v.tipo === 'vendita' && v.qta > 0 && (!m.has(v.tessera) || v.data < m.get(v.tessera))) m.set(v.tessera, v.data);
+  return m;
+}
+function tessereDel(data, prime) {
+  const perSpesa = new Map();
+  for (const v of venditeDel(data)) if (v.spesa) { if (!perSpesa.has(v.spesa)) perSpesa.set(v.spesa, []); perSpesa.get(v.spesa).push(v); }
+  const spese = [...perSpesa].map(([id, vs]) => {
+    if (!vs.some(v => v.tipo === 'vendita' && v.qta > 0)) return null;   // spesa tutta annullata
+    const dd = datiSpesaChiusa(vs);
+    return { id, vs, codice: dd.cod || null, punti: dd.c.punti, euro: r2(dd.tot), buono: !!dd.buono, inizio: dd.inizio };
+  }).filter(Boolean).sort((a, b) => b.inizio - a.inizio);
+  const codici = [...new Set(spese.map(s => s.codice || 'spesa:' + s.id))];   // le spese della 1.34.0 non hanno il codice: contano una per una
+  prime = prime || primeSpeseTessere();
+  const scansionato = scansionatoDel(data), euro = r2(spese.reduce((t, s) => t + s.euro, 0));
+  return { spese, codici, clienti: codici.length, euro, pct: scansionato ? euro / scansionato * 100 : null,
+    punti: spese.reduce((t, s) => t + s.punti, 0), buoni: spese.filter(s => s.buono).length,
+    nuove: codici.filter(c => prime.get(c) === data).length };
+}
+function cardTessereChiusura(data) {
+  const t = tessereDel(data);
+  if (!t.spese.length) return `<div class="card"><h3>Clienti con la tessera</h3><div class="faint small">Oggi nessuna spesa con la tessera.</div></div>`;
+  return `<div class="card" id="chTessere"><h3>Clienti con la tessera</h3>
+    <div class="stats" style="grid-template-columns:1fr 1fr"><div class="stat green"><b>${t.clienti}</b><span>${t.clienti === 1 ? 'cliente' : 'clienti'}${t.nuove ? ` · ${t.nuove} alla prima spesa` : ''}</span></div>
+      <div class="stat"><b>${t.spese.length}</b><span>${t.spese.length === 1 ? 'spesa' : 'spese'}</span></div></div>
+    <dl class="kv"><dt>Incasso con la tessera</dt><dd>${fmtEuro(t.euro)}${t.pct != null ? ` · ${fmtNum(t.pct.toFixed(0))}% dello scansionato` : ''}</dd><dt>Punti dati</dt><dd>${t.punti}</dd><dt>Buoni usati</dt><dd>${t.buoni}</dd></dl>
+    <div class="list">${raggruppaPerTessera(t.spese).map(g => bloccoTessera(g)).join('')}</div></div>`;
+}
+/* un blocco per tessera (cliente): con una spesa sola è il blocco della spesa, con più spese le contiene tutte */
+function raggruppaPerTessera(spese) {
+  const g = new Map();
+  for (const x of spese) { const k = x.codice || 'spesa:' + x.id; if (!g.has(k)) g.set(k, { codice: x.codice, spese: [] }); g.get(k).spese.push(x); }
+  return [...g.values()];
+}
+function bloccoTessera(g) {
+  if (g.spese.length === 1) return bloccoSpesa(g.spese[0].id, g.spese[0].vs);
+  const euro = r2(g.spese.reduce((t, x) => t + x.euro, 0)), punti = g.spese.reduce((t, x) => t + x.punti, 0), buoni = g.spese.filter(x => x.buono).length;
+  return `<details class="spesa-blocco tessera-blocco"><summary><span class="sb-main"><span class="sb-tit">Tessera ${esc(leggibileTessera(g.codice))}</span>
+    <span class="sb-sub">${g.spese.length} spese · ${fmtEuro(euro)}${buoni ? ` · ${buoni === 1 ? 'buono usato' : buoni + ' buoni usati'}` : ''}</span></span><span class="sb-punti"><b>${punti}</b> punti</span></summary>
+    <div class="tb-spese">${g.spese.map(x => bloccoSpesa(x.id, x.vs, true)).join('')}</div></details>`;
+}
 routes.chiusura = () => {
   const oggi = todayISO(), salvata = S.chiusure.get('c' + oggi);
   if (!CH || CH.data !== oggi) CH = { data: oggi, incasso: salvata ? fmtImporto(salvata.incasso) : '', frutta: salvata ? fmtImporto(salvata.frutta) : '' };
@@ -1994,6 +2038,7 @@ routes.chiusura = () => {
       <label class="field">Di cui frutta e verdura € <span class="hint">solo per la frutta e verdura <b>non</b> scansionata al Banco (dalla chiusura per reparto della cassa); se la scansionate tutta, lascia vuoto</span><input type="text" inputmode="decimal" id="chFr" value="${esc(CH.frutta)}" autocomplete="off"></label>
       <div class="faint small salva-stato" aria-live="polite">${salvata ? `Salvato alle ${fmtOra(salvata.modificato || salvata.creato)}` : 'L\'incasso si salva da solo mentre lo scrivi.'}</div></div>
     <div class="card" id="chRis" aria-live="polite">${riepilogoChiusuraHTML()}</div>
+    ${cardTessereChiusura(oggi)}
     <div class="section-title"><h2>Da controllare</h2></div>
     ${controlli.length ? `<div class="list">${controlli.join('')}</div>` : '<div class="notice green"><span>Niente da controllare.</span></div>'}
     <button class="btn primary block" type="button" data-act="ch-chiudi">Chiudi la giornata e fai il backup</button>
@@ -3869,13 +3914,19 @@ routes.cassa = arg => {
   for (const v of S.vendite.values()) if ((v.data || '').slice(0, 7) === mese) giorni.add(v.data);
   const lista = [...giorni].sort().reverse(), chiuse = lista.map(d => S.chiusure.get('c' + d)).filter(Boolean);
   const tot = r2(chiuse.reduce((t, c) => t + (+c.incasso || 0), 0));
+  const prime = primeSpeseTessere(), tess = new Map(lista.map(d => [d, tessereDel(d, prime)]));
+  const cliMese = new Set([...tess.values()].flatMap(t => t.codici)).size, speseMese = [...tess.values()].reduce((n, t) => n + t.spese.length, 0);
+  const nuoveMese = [...prime.values()].filter(d => d.slice(0, 7) === mese).length;
   let html = `<div class="mese-nav"><a class="btn small" href="#cassa/${meseVicino(mese, -1)}" aria-label="Mese prima">‹</a><h2>${nomeMese(mese)}</h2>${mese < oggiM ? `<a class="btn small" href="#cassa/${meseVicino(mese, 1)}" aria-label="Mese dopo">›</a>` : '<span class="btn small" style="visibility:hidden">›</span>'}</div>
     <div class="stats" style="grid-template-columns:1fr 1fr"><div class="stat green"><b class="euro">${fmtEuro(tot)}</b><span>Incassi del mese</span></div>
       <div class="stat"><b class="euro">${chiuse.length ? fmtEuro(r2(tot / chiuse.length)) : '–'}</b><span>Media al giorno · ${chiuse.length} ${chiuse.length === 1 ? 'giorno' : 'giorni'}</span></div></div>
+    <div class="stats" style="grid-template-columns:1fr 1fr" id="cassaTessere"><div class="stat green"><b>${cliMese}</b><span>Clienti con la tessera nel mese${nuoveMese ? ` · ${nuoveMese} nuovi` : ''}</span></div>
+      <div class="stat"><b>${speseMese}</b><span>${speseMese === 1 ? 'Spesa' : 'Spese'} con la tessera</span></div></div>
     <button class="btn block" type="button" data-act="cassa-nuova" data-m="${mese}">+ Scrivi l'incasso di un giorno</button>`;
   html += lista.length ? `<div class="list">${lista.map(d => {
-    const c = S.chiusure.get('c' + d), sc = scansionatoDel(d);
-    const sotto = c ? [c.frutta ? 'frutta e verdura ' + fmtEuro(c.frutta) : '', sc ? 'scansionato ' + fmtEuro(sc) : ''].filter(Boolean).join(' · ') : `manca la chiusura · scansionati ${fmtEuro(sc)}`;
+    const c = S.chiusure.get('c' + d), sc = scansionatoDel(d), t = tess.get(d);
+    const cli = t && t.clienti ? `tessera: ${t.clienti} ${t.clienti === 1 ? 'cliente' : 'clienti'}` : '';
+    const sotto = c ? [c.frutta ? 'frutta e verdura ' + fmtEuro(c.frutta) : '', sc ? 'scansionato ' + fmtEuro(sc) : '', cli].filter(Boolean).join(' · ') : [`manca la chiusura · scansionati ${fmtEuro(sc)}`, cli].filter(Boolean).join(' · ');
     return `<button class="item" type="button" data-act="cassa-mod" data-d="${d}"><div class="main"><div class="name">${nomeGiorno(d)}</div><div class="sub ${c ? '' : 'arancio'}">${sotto}</div></div><span class="prezzo">${c ? fmtEuro(c.incasso) : '–'}</span><span class="chev">›</span></button>`;
   }).join('')}</div>` : '<div class="empty">Nessun incasso in questo mese.</div>';
   html += `<div class="faint small" style="text-align:center">Tocca un giorno per correggere l'incasso o cancellarlo.</div>`;
@@ -4977,9 +5028,9 @@ function cartaSpesaChiusa(id, vs) {
     <div class="list sc-righe">${ord.map(v => rigaVendita(v)).join('')}</div>
     <div class="faint small">Per correggere tocca una riga: i punti del cliente si rimandano da soli. Al prodotto dopo, la spesa passa in «Prima».</div></section>`;
 }
-function bloccoSpesa(id, vs) {
+function bloccoSpesa(id, vs, dentroTessera = false) {
   const { ord, valide, buono, cod, c, tot, inizio } = datiSpesaChiusa(vs);
-  return `<details class="spesa-blocco"><summary><span class="sb-main"><span class="sb-tit">${cod ? 'Tessera ' + esc(leggibileTessera(cod)) : 'Spesa con la tessera'}</span>
+  return `<details class="spesa-blocco"><summary><span class="sb-main"><span class="sb-tit">${dentroTessera ? 'Spesa delle ' + fmtOra(inizio) : cod ? 'Tessera ' + esc(leggibileTessera(cod)) : 'Spesa con la tessera'}</span>
     <span class="sb-sub">${fmtOra(inizio)} · ${valide.length === 1 ? '1 riga' : valide.length + ' righe'} · ${fmtEuro(tot)}${buono ? ' · buono usato' : ''}</span></span><span class="sb-punti"><b>${c.punti}</b> punti</span></summary>
     <div class="list">${ord.map(v => rigaVendita(v)).join('')}</div></details>`;
 }

@@ -527,6 +527,8 @@ svg.grafico{width:100%;height:auto;display:block;touch-action:manipulation}
 .spesa-blocco .sb-sub { font-size: 13px; opacity: .75; }
 .spesa-blocco .sb-punti { white-space: nowrap; color: #255633; } .spesa-blocco .sb-punti b { font-size: 20px; }
 .spesa-blocco[open] > summary { border-bottom: 1px solid #25563333; }
+.tessera-blocco > .tb-spese { padding: 4px 10px 8px; }
+.tessera-blocco .spesa-blocco { background: #FFFFFF; }
 .foto-vetrina { min-height: 60px; display: flex; align-items: center; justify-content: center; }
 .foto-vetrina img { max-width: 100%; max-height: 260px; border-radius: 10px; display: block; }
 /* 1.36.0: scelta «Incasso della cassa / Scansionati nell'app» nei numeri */
