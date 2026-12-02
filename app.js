@@ -3,7 +3,7 @@
 (function () {
 'use strict';
 
-const VERSIONE = '1.39.0';
+const VERSIONE = '1.40.0';
 
 /* =========================================================
    Utilità
@@ -2000,11 +2000,14 @@ function tessereDel(data, prime) {
 }
 function cardTessereChiusura(data) {
   const t = tessereDel(data);
-  if (!t.spese.length) return `<div class="card"><h3>Clienti con la tessera</h3><div class="faint small">Oggi nessuna spesa con la tessera.</div></div>`;
+  if (syncAttiva()) setTimeout(() => aggiornaNumeriApp(), 0);
+  const app = syncAttiva() ? `<div id="chIscritti">${htmlIscrittiChiusura(data)}</div>` : '';
+  if (!t.spese.length) return `<div class="card" id="chTessere"><h3>Clienti con la tessera</h3><div class="faint small">Oggi nessuna spesa con la tessera.</div>${app}</div>`;
   return `<div class="card" id="chTessere"><h3>Clienti con la tessera</h3>
     <div class="stats" style="grid-template-columns:1fr 1fr"><div class="stat green"><b>${t.clienti}</b><span>${t.clienti === 1 ? 'cliente' : 'clienti'}${t.nuove ? ` · ${t.nuove} alla prima spesa` : ''}</span></div>
       <div class="stat"><b>${t.spese.length}</b><span>${t.spese.length === 1 ? 'spesa' : 'spese'}</span></div></div>
     <dl class="kv"><dt>Incasso con la tessera</dt><dd>${fmtEuro(t.euro)}${t.pct != null ? ` · ${fmtNum(t.pct.toFixed(0))}% dello scansionato` : ''}</dd><dt>Punti dati</dt><dd>${t.punti}</dd><dt>Buoni usati</dt><dd>${t.buoni}</dd></dl>
+    ${app}
     <div class="list">${raggruppaPerTessera(t.spese).map(g => bloccoTessera(g)).join('')}</div></div>`;
 }
 /* un blocco per tessera (cliente): con una spesa sola è il blocco della spesa, con più spese le contiene tutte */
@@ -3915,6 +3918,7 @@ routes.cassa = arg => {
   const lista = [...giorni].sort().reverse(), chiuse = lista.map(d => S.chiusure.get('c' + d)).filter(Boolean);
   const tot = r2(chiuse.reduce((t, c) => t + (+c.incasso || 0), 0));
   const prime = primeSpeseTessere(), tess = new Map(lista.map(d => [d, tessereDel(d, prime)]));
+  if (syncAttiva()) setTimeout(() => aggiornaNumeriApp(), 0);
   const cliMese = new Set([...tess.values()].flatMap(t => t.codici)).size, speseMese = [...tess.values()].reduce((n, t) => n + t.spese.length, 0);
   const nuoveMese = [...prime.values()].filter(d => d.slice(0, 7) === mese).length;
   let html = `<div class="mese-nav"><a class="btn small" href="#cassa/${meseVicino(mese, -1)}" aria-label="Mese prima">‹</a><h2>${nomeMese(mese)}</h2>${mese < oggiM ? `<a class="btn small" href="#cassa/${meseVicino(mese, 1)}" aria-label="Mese dopo">›</a>` : '<span class="btn small" style="visibility:hidden">›</span>'}</div>
@@ -3922,6 +3926,7 @@ routes.cassa = arg => {
       <div class="stat"><b class="euro">${chiuse.length ? fmtEuro(r2(tot / chiuse.length)) : '–'}</b><span>Media al giorno · ${chiuse.length} ${chiuse.length === 1 ? 'giorno' : 'giorni'}</span></div></div>
     <div class="stats" style="grid-template-columns:1fr 1fr" id="cassaTessere"><div class="stat green"><b>${cliMese}</b><span>Clienti con la tessera nel mese${nuoveMese ? ` · ${nuoveMese} nuovi` : ''}</span></div>
       <div class="stat"><b>${speseMese}</b><span>${speseMese === 1 ? 'Spesa' : 'Spese'} con la tessera</span></div></div>
+    ${syncAttiva() ? `<div class="stats" style="grid-template-columns:1fr 1fr" id="cassaIscritti" data-m="${mese}">${htmlIscrittiMese(mese)}</div>` : ''}
     <button class="btn block" type="button" data-act="cassa-nuova" data-m="${mese}">+ Scrivi l'incasso di un giorno</button>`;
   html += lista.length ? `<div class="list">${lista.map(d => {
     const c = S.chiusure.get('c' + d), sc = scansionatoDel(d), t = tess.get(d);
@@ -4654,6 +4659,7 @@ routes.impostazioni = () => {
     ${cardNotifiche()}
     ${cardFoglio()}
     ${cardTessere()}
+    ${cardClientiApp()}
     ${cardRegole()}
     ${cardSicurezza()}
     <div class="card"><h2>Catalogo</h2>
@@ -5340,6 +5346,13 @@ service cloud.firestore {
         && (!('invitatoDa' in request.resource.data)
             || (request.resource.data.invitatoDa is string && request.resource.data.invitatoDa.matches('AMI[A-Z0-9]{5}')));
 
+      // «installata»: l'app aperta dalla sua icona lo segna una volta (solo questi due campi, solo a vero)
+      allow update: if codice.matches('LSS[A-Z0-9]{8}')
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['installata', 'installataIl'])
+        && request.resource.data.installata == true
+        && request.resource.data.installataIl is string
+        && request.resource.data.installataIl.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}');
+
       // le spese della tessera (le scrive il Magazzino)
       match /spese/{spesa} {
         allow read: if codice.matches('LSS[A-Z0-9]{8}');
@@ -5377,6 +5390,76 @@ A['regole-fs-copia'] = async () => {
   try { await navigator.clipboard.writeText(t); toast('Regole copiate: incollale nella console di Firebase', { ms: 6000 }); }
   catch (e) { openModal(`${mhead('Regole di Firebase')}<p class="muted small">Tieni premuto sul testo › Seleziona tutto › Copia.</p><textarea readonly style="width:100%;min-height:55vh;font-family:monospace;font-size:12px">${esc(t)}</textarea>`); }
 };
+
+/* ---------- app clienti: iscritti e installati (dalla 1.40.0) ----------
+   L'elenco delle tessere su Firebase (clienti/), letto al massimo ogni 10 minuti e tenuto sul telefono.
+   «installata» la scrive l'app clienti 1.4.0 quando è aperta dalla sua icona (serve la regola nuova di Firebase). */
+let clientiAppInLettura = null;
+async function leggiClientiApp(forza = false) {
+  const c = S.meta.clientiApp;
+  if (!syncAttiva() || (!forza && c && Date.now() - c.letto < 600000)) return c || null;
+  if (clientiAppInLettura) return clientiAppInLettura;
+  clientiAppInLettura = (async () => {
+    const lista = []; let token = '';
+    do {
+      const j = await chiamaFs('/clienti?pageSize=300&mask.fieldPaths=iscrittoIl&mask.fieldPaths=installata&mask.fieldPaths=installataIl' + (token ? '&pageToken=' + encodeURIComponent(token) : ''), null, 'GET');
+      for (const d of (j && j.documents) || []) {
+        const f = daFsObj(d.fields || {});
+        lista.push({ codice: d.name.split('/').pop(), iscrittoIl: f.iscrittoIl || null, installata: !!f.installata, installataIl: f.installataIl || null });
+      }
+      token = j && j.nextPageToken;
+    } while (token);
+    const v = { lista, letto: Date.now() }; await setMeta('clientiApp', v); return v;
+  })().finally(() => { clientiAppInLettura = null; });
+  return clientiAppInLettura;
+}
+function numeriClientiApp(c, mese = todayISO().slice(0, 7), giorno = todayISO()) {
+  const lista = (c && c.lista) || [], conSpesa = new Set();
+  for (const v of S.vendite.values()) if (v.tessera && v.tipo === 'vendita' && v.qta > 0) conSpesa.add(v.tessera);
+  const nel = (x, k, pre) => (x[k] || '').startsWith(pre);
+  return {
+    iscritti: lista.length, installati: lista.filter(x => x.installata).length, conSpesa: lista.filter(x => conSpesa.has(x.codice)).length,
+    iscrittiMese: lista.filter(x => nel(x, 'iscrittoIl', mese)).length, installatiMese: lista.filter(x => nel(x, 'installataIl', mese)).length,
+    iscrittiGiorno: lista.filter(x => x.iscrittoIl === giorno).length, installatiGiorno: lista.filter(x => x.installataIl === giorno).length
+  };
+}
+function htmlClientiApp(c) {
+  if (!c) return '<h2>App clienti</h2><div class="faint small">Leggo gli iscritti…</div>';
+  const n = numeriClientiApp(c);
+  return `<h2>App clienti</h2>
+    <div class="stats" style="grid-template-columns:1fr 1fr"><div class="stat green"><b>${n.iscritti}</b><span>iscritti${n.iscrittiMese ? ` · ${n.iscrittiMese} questo mese` : ''}</span></div>
+      <div class="stat"><b>${n.installati}</b><span>con l'app installata${n.iscritti ? ` · ${Math.round(n.installati / n.iscritti * 100)}%` : ''}</span></div></div>
+    <dl class="kv"><dt>Nuovi oggi</dt><dd>${n.iscrittiGiorno} iscritti · ${n.installatiGiorno} installata</dd><dt>Con almeno una spesa</dt><dd>${n.conSpesa} su ${n.iscritti}</dd></dl>
+    <div class="faint small">Letti alle ${fmtOra(c.letto)}. «Installata» conta chi apre l'app dalla sua icona, dalla versione 1.4.0 dell'app e con le regole di Firebase nuove (Sicurezza di Firebase › Copia le regole).</div>
+    <button class="btn block" type="button" data-act="clienti-app-aggiorna">Aggiorna i numeri</button>`;
+}
+function htmlIscrittiChiusura(giorno = todayISO()) {
+  const c = S.meta.clientiApp;
+  if (!c) return '<div class="faint small">App clienti: leggo gli iscritti…</div>';
+  const n = numeriClientiApp(c, giorno.slice(0, 7), giorno);
+  return `<dl class="kv"><dt>App clienti oggi</dt><dd>${n.iscrittiGiorno} ${n.iscrittiGiorno === 1 ? 'nuovo iscritto' : 'nuovi iscritti'} · ${n.installatiGiorno} installata</dd><dt>Iscritti in tutto</dt><dd>${n.iscritti} · ${n.installati} con l'app installata</dd></dl>`;
+}
+function htmlIscrittiMese(mese) {
+  const c = S.meta.clientiApp;
+  if (!c) return '<div class="faint small">App clienti: leggo gli iscritti…</div>';
+  const n = numeriClientiApp(c, mese);
+  return `<div class="stat"><b>${n.iscrittiMese}</b><span>${n.iscrittiMese === 1 ? 'Nuovo iscritto' : 'Nuovi iscritti'} all'app nel mese</span></div>
+    <div class="stat"><b>${n.installatiMese}</b><span>Hanno installato l'app nel mese</span></div>`;
+}
+function cardClientiApp() {
+  if (!syncAttiva()) return '';
+  setTimeout(() => aggiornaNumeriApp(), 0);
+  return `<div class="card" id="cardApp">${htmlClientiApp(S.meta.clientiApp)}</div>`;
+}
+async function aggiornaNumeriApp(forza = false) {
+  try { await leggiClientiApp(forza); }
+  catch (e) { const el = $('#cardApp'); if (el && !S.meta.clientiApp) el.innerHTML = `<h2>App clienti</h2><div class="faint small">Non riesco a leggere gli iscritti: ${esc(e.message)}</div>`; if (forza) toast('Iscritti non letti: ' + e.message, { err: true }); return; }
+  const el = $('#cardApp'); if (el) el.innerHTML = htmlClientiApp(S.meta.clientiApp);
+  const ch = $('#chIscritti'); if (ch) ch.innerHTML = htmlIscrittiChiusura();
+  const cs = $('#cassaIscritti'); if (cs) cs.innerHTML = htmlIscrittiMese(cs.dataset.m);
+  if (forza) toast('Numeri aggiornati');
+}
+A['clienti-app-aggiorna'] = () => aggiornaNumeriApp(true);
 
 function cardTessere() {
   const conf = confTessere(), oggi = todayISO(), lun = Punti.util.lunedi(oggi), lun2 = Punti.util.lunedi(piuGiorni(7)), mese = oggi.slice(0, 7), dopo = Punti.util.lunedi(piuGiorni(35)).slice(0, 7);
