@@ -3,7 +3,7 @@
 (function () {
 'use strict';
 
-const VERSIONE = '1.40.0';
+const VERSIONE = '1.41.0';
 
 /* =========================================================
    Utilità
@@ -2444,7 +2444,7 @@ routes.prodotto = id => {
   const forn = [...S.fornitori.values()].sort((a, b) => a.nome.localeCompare(b.nome, 'it'));
   const calc = prezzoCalcolato(p);
   const html = `<div><h2 style="margin:0" id="pTitolo">${esc(p.nome)}</h2><div class="faint" id="pSotto">${esc(nomeForn(p.fornitoreId))}${p.formato ? ' · ' + esc(p.formato) : ''}</div></div>
-    ${soloUscite(p) ? `<div class="notice green" id="pSoloUscite"><span><b>Solo uscite</b>: per ${esc(perSoloUscite(p))} non si registrano arrivi e inventario. Al banco si scansionano le vendite con le quantità. <a href="#impostazioni">Cambia in Impostazioni</a></span></div>`
+    ${soloUscite(p) ? `<div class="notice green" id="pSoloUscite"><span><b>Solo uscite</b>: per ${esc(perSoloUscite(p))} non si registrano arrivi e inventario. Al banco si scansionano le vendite con le quantità. <a href="#impostazioni/solouscite">Cambia in Impostazioni</a></span></div>`
       : `<div class="section-title"><h2>In negozio</h2><span class="count" id="pGiac">${fq(p, giacenza(p.id))}</span></div>
     <div class="stack" id="pLotti">${lottiScheda(p)}</div>
     ${cardCarica(p)}`}
@@ -4534,6 +4534,7 @@ function testoStato() {
 }
 const classeStato = () => 'sync-stato ' + (SYNC.stato === 'ok' ? 'ok' : SYNC.stato === 'errore' || SYNC.stato === 'accesso' ? 'err' : '');
 function mostraStato() {
+  const c = document.getElementById('chipSync'); if (c) c.outerHTML = chipSync();   // Impostazioni (dalla 1.41.0)
   const el = document.getElementById('syncStato'); if (!el) return;
   el.textContent = testoStato();
   el.className = classeStato();
@@ -4548,20 +4549,24 @@ async function registraDispositivo(nome) {
   await chiamaFs(':commit', { writes: [scrittura({ st: 'sys', id: 'dispositivi', set: { [slot]: { nome, dal: todayISO() } } }, nomiFs(syncConf()))] });
   await setMeta('syncSlot', slot);
 }
-function cardSync() {
-  if (!syncPronta()) return `<div class="card"><h2>Più dispositivi insieme</h2><p class="muted small">Per usare telefono e tablet insieme, con gli stessi dati. Non è ancora configurata per il negozio.</p></div>`;
-  if (!syncAttiva()) return `<div class="card"><h2>Più dispositivi insieme</h2>
-    <p class="muted small">Collega questo dispositivo al negozio: vendite, arrivi, scadenze e prodotti saranno uguali su tutti i dispositivi collegati, anche se si lavora insieme. Serve internet solo per collegarlo; dopo funziona anche senza e si aggiorna appena torna la rete.</p>
-    <label class="field">Email del negozio<input type="email" id="syEmail" autocomplete="username" value="${esc(syncConf().email || '')}"></label>
-    <label class="field">Password<input type="password" id="syPw" autocomplete="current-password"></label>
-    <label class="field">Nome di questo dispositivo<input type="text" id="syNome" value="${/tablet|ipad/i.test(navigator.userAgent) || (Math.min(screen.width, screen.height) >= 600) ? 'Tablet' : 'Telefono'}"></label>
-    <button class="btn primary block" type="button" data-act="sync-collega">Collega questo dispositivo</button></div>`;
+/* Impostazioni › Collegamento (dalla 1.41.0; prima la carta «Più dispositivi insieme») */
+function pagCollegamento() {
+  const t = 'Collegamento';
+  if (!syncPronta()) return { title: t, html: '<div class="imp"><p class="imp-testo">Per usare telefono e tablet insieme, con gli stessi dati. Non è ancora configurato per il negozio.</p></div>' };
+  if (!syncAttiva()) return { title: t, html: `<div class="imp">
+    <p class="imp-testo">Collega questo dispositivo al negozio: vendite, arrivi, scadenze e prodotti saranno uguali su tutti i dispositivi collegati, anche se si lavora insieme. Serve internet solo per collegarlo; dopo funziona anche senza e si aggiorna appena torna la rete.</p>
+    <div class="imp-grp imp-campi">
+      <label class="field">Email del negozio<input type="email" id="syEmail" autocomplete="username" value="${esc(syncConf().email || '')}"></label>
+      <label class="field">Password<input type="password" id="syPw" autocomplete="current-password"></label>
+      <label class="field">Nome di questo dispositivo<input type="text" id="syNome" value="${/tablet|ipad/i.test(navigator.userAgent) || (Math.min(screen.width, screen.height) >= 600) ? 'Tablet' : 'Telefono'}"></label>
+    </div>
+    <div class="imp-azioni"><button class="imp-pill primo grande" type="button" data-act="sync-collega">Collega</button></div></div>` };
   const disp = SYNC.dispositivi && SYNC.dispositivi.length ? SYNC.dispositivi.map(d => esc(d.nome)).join(', ') : '';
-  return `<div class="card"><h2>Più dispositivi insieme</h2>
-    <dl class="kv"><dt>Questo dispositivo</dt><dd>${esc(S.meta.syncDev || '')}</dd><dt>Account</dt><dd>${esc(S.meta.syncAuth.email || '')}</dd>${disp ? `<dt>Collegati</dt><dd>${disp}</dd>` : ''}</dl>
-    <div id="syncStato" class="${classeStato()}">${esc(testoStato())}</div>
-    <button class="btn block" type="button" data-act="sync-ora">Sincronizza ora</button>
-    <button class="btn ghost block" type="button" data-act="sync-scollega">Scollega questo dispositivo</button></div>`;
+  return { title: t, html: `<div class="imp">
+    <div class="imp-grp imp-statobox"><div id="syncStato" class="${classeStato()}">${esc(testoStato())}</div></div>
+    <p class="imp-testo">Vendite, arrivi, scadenze e prodotti uguali su tutti i dispositivi del negozio.</p>
+    <div class="imp-grp">${kvImp('Questo dispositivo', esc(S.meta.syncDev || ''))}${kvImp('Account', esc(S.meta.syncAuth.email || ''))}${disp ? kvImp('Collegati', disp) : ''}</div>
+    <div class="imp-azioni"><button class="imp-pill primo grande" type="button" data-act="sync-ora">${svgI('sync')}Sincronizza</button><button class="imp-pill danger grande" type="button" data-act="sync-scollega">Scollega</button></div></div>` };
 }
 
 /* =========================================================
@@ -4593,7 +4598,7 @@ async function salvaIscrizione(sub) {
 }
 async function attivaNotifiche() {
   if (!pushPossibili()) throw new Error('Su questo telefono le notifiche dell\'app non sono possibili');
-  if (!syncAttiva()) throw new Error('Prima collega il telefono qui sopra, in «Più dispositivi insieme»');
+  if (!syncAttiva()) throw new Error('Prima collega il telefono: Impostazioni › Collegamento');
   const perm = await Notification.requestPermission();
   if (perm !== 'granted') throw new Error('Notifiche non permesse: si attivano dalle impostazioni di Chrome (Impostazioni sito → Notifiche)');
   const pub = await chiaviNotifiche();
@@ -4617,90 +4622,241 @@ async function controllaIscrizione() {
   if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: daB64u(await chiaviNotifiche()) });
   if (sub.endpoint !== S.meta.pushIscritto) await salvaIscrizione(sub);
 }
-function cardNotifiche() {
-  const testa = `<div class="card"><h2>Notifiche delle scadenze</h2>
-    <p class="muted small">Ogni mattina alle 8, su questo telefono: cosa è scaduto, cosa scade oggi e nei prossimi giorni (i rossi delle Scadenze). Se non scade niente, nessuna notifica.</p>`;
-  if (!pushPossibili()) return testa + '<div class="faint small">Su questo telefono (o browser) le notifiche dell\'app non sono possibili.</div></div>';
-  if (!syncAttiva()) return testa + '<div class="faint small">Prima collega questo telefono qui sopra, in «Più dispositivi insieme».</div></div>';
-  if (Notification.permission === 'denied') return testa + '<div class="notice"><span>Le notifiche sono bloccate in Chrome. Per sbloccarle: tieni premuta l\'icona dell\'app → Informazioni app → Notifiche, oppure in Chrome Impostazioni sito → Notifiche.</span></div></div>';
-  return testa + (S.meta.pushIscritto
-    ? `<div class="sync-stato ok">Attive su questo telefono</div>
-      <div class="btn-grid" style="grid-template-columns:1fr 1fr"><button class="btn" type="button" data-act="push-prova">Prova una notifica</button><button class="btn ghost" type="button" data-act="push-off">Disattiva</button></div>`
-    : `<button class="btn primary block" type="button" data-act="push-on">Attiva su questo telefono</button>`) + '</div>';
+/* Impostazioni › Notifiche (dalla 1.41.0): l'interruttore è anche nella riga della pagina principale */
+function statoNotifiche() {
+  if (!pushPossibili()) return { st: 'Non possibili su questo telefono', cls: '' };
+  if (!syncAttiva()) return { st: 'Prima collega il telefono', cls: 'warn' };
+  if (Notification.permission === 'denied') return { st: 'Bloccate in Chrome', cls: 'err' };
+  return { st: S.meta.pushIscritto ? 'Scadenze ogni mattina alle 8' : 'Spente', cls: '', interruttore: true, on: !!S.meta.pushIscritto };
+}
+const interruttoreNotifiche = on => `<span class="imp-switch"><input type="checkbox" data-act="push-cambia" aria-label="Notifiche delle scadenze su questo telefono"${on ? ' checked' : ''}><span></span></span>`;
+function pagNotifiche() {
+  const n = statoNotifiche();
+  let corpo;
+  if (!pushPossibili()) corpo = '<p class="imp-nota">Su questo telefono (o browser) le notifiche dell\'app non sono possibili.</p>';
+  else if (!syncAttiva()) corpo = '<p class="imp-nota">Prima collega questo telefono: <a href="#impostazioni/collegamento">Impostazioni › Collegamento</a>.</p>';
+  else if (Notification.permission === 'denied') corpo = '<div class="notice"><span>Le notifiche sono bloccate in Chrome. Per sbloccarle: tieni premuta l\'icona dell\'app → Informazioni app → Notifiche, oppure in Chrome Impostazioni sito → Notifiche.</span></div>';
+  else corpo = `<div class="imp-grp"><label class="imp-riga"><span class="imp-tx"><span class="imp-tt">Su questo telefono</span><span class="imp-st">${n.on ? 'Attive' : 'Spente'}</span></span>${interruttoreNotifiche(n.on)}</label></div>
+    ${n.on ? '<div class="imp-azioni"><button class="imp-pill grande" type="button" data-act="push-prova">Prova</button></div><p class="imp-nota">«Prova» mostra adesso la notifica di stamattina.</p>' : ''}`;
+  return { title: 'Notifiche', html: `<div class="imp"><p class="imp-testo">Ogni mattina alle 8, su questo telefono: cosa è scaduto, cosa scade oggi e nei prossimi giorni (i rossi delle Scadenze). Se non scade niente, nessuna notifica.</p>${corpo}</div>` };
 }
 /* foglio Google collegato (dalla 1.20.0): lo script sta in foglio/Magazzino.gs e si incolla una volta nel foglio */
-function cardFoglio() {
-  return `<div class="card"><h2>Foglio Google collegato</h2>
-    <p class="muted small">Un Foglio Google nell'account del negozio, collegato all'app nei due sensi: i <b>listini</b> (prezzi, nomi, codici, note, prodotti nuovi) si cambiano anche dal foglio e arrivano qui; <b>magazzino, scadenze e riepilogo</b> del mese si aggiornano da soli. Si prepara una volta, dal PC.</p>
-    <ol class="passi">
+function pagFoglio() {
+  return { title: 'Foglio Google', html: `<div class="imp">
+    <p class="imp-testo">Un Foglio Google nell'account del negozio, collegato all'app nei due sensi: i <b>listini</b> (prezzi, nomi, codici, note, prodotti nuovi) si cambiano anche dal foglio e arrivano qui; <b>magazzino, scadenze e riepilogo</b> del mese si aggiornano da soli. Si prepara una volta, dal PC.</p>
+    <div class="imp-grp imp-campi"><ol class="passi">
       <li>Entra in Google con l'account del negozio e apri <b>sheets.new</b> (un foglio nuovo). Dagli un nome.</li>
       <li>Menu <b>Estensioni → Apps Script</b>: cancella quello che c'è, incolla il codice (qui sotto) e premi <b>Salva</b>.</li>
       <li>Torna al foglio e ricarica la pagina: compare il menu <b>Magazzino</b>. Scegli <b>Collega all'app…</b> e dai il permesso (se Google dice «app non verificata»: Avanzate → Vai a…; è il vostro script).</li>
       <li>Di nuovo <b>Magazzino → Collega all'app…</b>, scrivi la password del negozio: in un paio di minuti compaiono i fogli.</li>
-    </ol>
-    <div class="btn-grid" style="grid-template-columns:1fr 1fr"><button class="btn" type="button" data-act="foglio-copia">Copia il codice</button><a class="btn" href="foglio/Magazzino.gs" target="_blank" rel="noopener">Apri il codice</a></div>
-    <button class="btn block" type="button" data-act="foglio-copia" data-breve="1">Dal tablet o dal telefono: copia il codice breve</button>
-    <div class="faint small">Il codice breve sono tre righe che scaricano quello completo dall'app: si incolla senza errori anche dal tablet e si aggiorna da solo. Nel menu del foglio la voce è «Magazzino → Collega il foglio».</div>
-    <div class="faint small">Il foglio si aggiorna ogni 10 minuti (o subito dal menu Magazzino). I fogli nascosti «_dati» e «_coda» servono allo script: non cancellarli.</div></div>`;
+    </ol></div>
+    <div class="imp-sez">Codice</div>
+    <div class="imp-grp">
+      <div class="imp-riga"><span class="imp-tx"><span class="imp-tt">Completo</span><span class="imp-st">Dal PC</span></span><button class="imp-pill" type="button" data-act="foglio-copia">Copia</button><a class="imp-pill" href="foglio/Magazzino.gs" target="_blank" rel="noopener">Apri</a></div>
+      <div class="imp-riga"><span class="imp-tx"><span class="imp-tt">Breve</span><span class="imp-st">Dal tablet o dal telefono</span></span><button class="imp-pill" type="button" data-act="foglio-copia" data-breve="1">Copia</button></div>
+    </div>
+    <p class="imp-nota">Il codice breve sono tre righe che scaricano quello completo dall'app: si incolla senza errori anche dal tablet e si aggiorna da solo. Nel menu del foglio la voce è «Magazzino → Collega il foglio».</p>
+    <p class="imp-nota">Il foglio si aggiorna ogni 10 minuti (o subito dal menu Magazzino). I fogli nascosti «_dati» e «_coda» servono allo script: non cancellarli.</p>
+  </div>` };
 }
 /* =========================================================
-   IMPOSTAZIONI, BACKUP
+   IMPOSTAZIONI (dalla 1.41.0): una pagina corta, a gruppi di righe. Ogni riga dice il valore di adesso
+   e apre la sua pagina (#impostazioni/<nome>); i pulsanti dicono con una parola cosa fanno.
+   Fino alla 1.40.0 erano 14 carte una sotto l'altra.
    ========================================================= */
 let persistito = null;
-routes.impostazioni = () => {
-  const s = settings();
+const II = {
+  nuvola: '<path d="M7 18a4.5 4.5 0 0 1-.6-9 6 6 0 0 1 11.4 1.5A3.8 3.8 0 0 1 17.5 18M12 12v8M9 15l3-3 3 3"/>',
+  persone: '<circle cx="9" cy="8" r="3.5"/><path d="M3 20c.8-3.5 3.2-5 6-5s5.2 1.5 6 5M16 4.5a3.5 3.5 0 0 1 0 7M18 15c1.6.6 2.6 2.2 3 5"/>',
+  stella: '<path d="M12 3l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 16.8l-5.4 2.9 1.1-6.1-4.5-4.2 6.1-.8z"/>',
+  etichetta: '<path d="M3 12V4h8l10 10-8 8z"/><circle cx="7.5" cy="8.5" r="1.2"/>',
+  lucchetto: '<rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/>',
+  calendario: '<rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/>',
+  carrello: '<path d="M4 5h2l2 11h10l2-8H7"/><circle cx="9" cy="19.5" r="1.2"/><circle cx="17" cy="19.5" r="1.2"/>',
+  uscita: '<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
+  sacco: '<path d="M6 8h12l-1.5 12h-9zM9 8V6a3 3 0 0 1 6 0v2"/>',
+  catalogo: '<path d="M5 4h11l3 3v13H5zM9 9h7M9 13h7M9 17h4"/>',
+  codici: '<path d="M4 7V5h3M17 5h3v2M20 17v2h-3M7 19H4v-2M8 9v6M11 9v6M14 9v6M17 9v6"/>',
+  messaggio: '<path d="M4 5h16v11H9l-5 4z"/>',
+  sync: '<path d="M4 12a8 8 0 0 1 13.7-5.6L20 9M20 4v5h-5M20 12a8 8 0 0 1-13.7 5.6L4 15M4 20v-5h5"/>',
+  campana: '<path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20a2 2 0 0 0 4 0"/>',
+  lettore: '<path d="M4 8V5h3M17 5h3v3M20 16v3h-3M7 19H4v-3M7 9v6M10 9v6M13 9v6M16 9v6"/>',
+  scarica: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
+  foglio: '<rect x="4" y="3.5" width="16" height="17" rx="2"/><path d="M4 9.5h16M4 15h16M10 9.5v11"/>',
+  scudo: '<path d="M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z"/><path d="M8.5 12l2.5 2.5 4.5-5"/>',
+  ripristina: '<path d="M4 12a8 8 0 1 0 2.3-5.7L4 8.6M4 4v4.6h4.6M12 8v4l3 2"/>',
+  meno: '<path d="M5 12h14"/>',
+  piu: '<path d="M5 12h14M12 5v14"/>'
+};
+const svgI = k => `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${II[k]}</svg>`;
+const FRECCIA = '<svg class="imp-freccia" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const kvImp = (k, v) => `<div class="imp-riga imp-kv"><span>${k}</span><b>${v}</b></div>`;
+const plur = (n, uno, tanti) => `${n} ${n === 1 ? uno : tanti}`;
+/* una riga: { href | act, ico, col, tt, st, stCls, stId, destra }; con «destra» (un pulsante o un interruttore) solo il testo porta alla pagina */
+function rigaImp(o) {
+  const corpo = `<span class="imp-ico ${o.col}">${svgI(o.ico)}</span><span class="imp-tx"><span class="imp-tt">${o.tt}</span>${o.st != null ? `<span class="imp-st ${o.stCls || ''}"${o.stId ? ` id="${o.stId}"` : ''}>${o.st}</span>` : ''}</span>`;
+  if ('destra' in o) return `<div class="imp-riga">${o.href ? `<a class="imp-vai" href="${o.href}">${corpo}</a>` : `<span class="imp-vai">${corpo}</span>`}${o.destra}</div>`;
+  if (o.act) return `<button class="imp-riga" type="button" data-act="${o.act}">${corpo}${FRECCIA}</button>`;
+  return `<a class="imp-riga" href="${o.href}">${corpo}${FRECCIA}</a>`;
+}
+/* numero con − e + (il campo si può anche scrivere); ogni tocco salva subito */
+const passoImp = (id, attr, val, { min = 0, max = '', etichetta = '' } = {}) => `<span class="imp-passi">`
+  + `<button class="imp-passo" type="button" data-act="imp-passo" data-for="${id}" data-d="-1" aria-label="Meno">${svgI('meno')}</button>`
+  + `<input type="number" inputmode="numeric" id="${id}" ${attr} min="${min}"${max !== '' ? ` max="${max}"` : ''} value="${val}" aria-label="${esc(etichetta)}">`
+  + `<button class="imp-passo" type="button" data-act="imp-passo" data-for="${id}" data-d="1" aria-label="Più">${svgI('piu')}</button></span>`;
+const giorniBackup = () => { const lb = S.meta.lastBackup; return lb ? -daysUntil(lb.slice(0, 10)) : null; };
+function chipSync() {
+  if (!syncPronta()) return '';
+  if (!syncAttiva()) return '<a class="imp-chip warn" id="chipSync" href="#impostazioni/collegamento"><i></i>Non collegato</a>';
+  const [c, t] = SYNC.stato === 'ok' ? ['ok', 'Sincronizzato ' + fmtOra(SYNC.ultimo)] : SYNC.stato === 'offline' ? ['warn', 'Senza internet']
+    : SYNC.stato === 'errore' || SYNC.stato === 'accesso' ? ['err', 'Non sincronizzato'] : ['', 'Sincronizzo…'];
+  return `<a class="imp-chip ${c}" id="chipSync" href="#impostazioni/collegamento"><i></i>${t}${S.coda.size ? ` · ${S.coda.size} da inviare` : ''}</a>`;
+}
+function chipBackup() {
+  const gg = giorniBackup();
+  const [c, t] = gg == null ? ['err', 'Nessun backup'] : gg >= 3 ? ['err', `Backup ${gg} giorni fa`] : gg === 0 ? ['ok', 'Backup fatto oggi'] : ['', gg === 1 ? 'Backup ieri' : `Backup ${gg} giorni fa`];
+  return `<a class="imp-chip ${c}" href="#impostazioni/backup"><i></i>${t}</a>`;
+}
+const quandoVetrina = () => { const q = S.meta.vetrinaQuando; if (!q) return ''; const d = todayISO(new Date(q)); return (d === todayISO() ? 'oggi' : 'il ' + fmtDate(d)) + ' alle ' + fmtOra(q); };
+const testoRegole = R => `${plur(R.ppe.tutti, 'punto', 'punti')} per euro · buono ${euroTondi(R.valoreBuonoCent)} ogni ${R.sogliaBuono}`;
+
+function paginaImpostazioni() {
+  const s = settings(), R = Punti.REGOLE, gg = giorniBackup(), lb = S.meta.lastBackup, oggi = todayISO(), conf = confTessere();
+  const perId = id => id ? prodotto(id) : null;
+  const pS = perId((conf.settimanali || {})[Punti.util.lunedi(oggi)]), pD = perId((conf.dolciMese || {})[oggi.slice(0, 7)]);
+  const mancano = [!pS && 'settimana', !pD && 'dolce'].filter(Boolean);
+  const v = calcolaVetrina(), nV = v.ultimi.length + v.salvali.length + v.bottega.length;
+  const su = [...catSoloUscite()].filter(c => c && c !== SENZA_CAT), fs = [...regolaSU().forn].map(id => fornitore(id)).filter(Boolean).map(f => f.nome);
+  const nomiSU = [...su, ...fs];
+  const no = statoNotifiche(), tardi = gg == null || gg >= 3;
+  const bkSt = gg == null ? 'Mai fatto · da fare oggi' : gg === 0 ? 'Fatto oggi' : `Ultimo il ${fmtDate(lb.slice(0, 10))}${gg >= 3 ? ' · da fare oggi' : ''}`;
+  const coll = !syncPronta() ? ['Non configurato', ''] : !syncAttiva() ? ['Non collegato', 'warn'] : [`«${esc(S.meta.syncDev || 'Dispositivo')}» · collegato al negozio`, ''];
+  return `<div class="imp">
+    <div class="imp-chips">${chipSync()}${chipBackup()}</div>
+
+    <div class="imp-sez">Oggi</div>
+    <div class="imp-grp">${rigaImp({ href: '#impostazioni/backup', ico: 'nuvola', col: tardi ? 'rosso' : 'verde', tt: 'Backup su Drive', st: bkSt, stCls: tardi ? 'err' : '', destra: '<button class="imp-pill primo" type="button" data-act="backup">Backup</button>' })}</div>
+
+    <div class="imp-sez">App clienti</div>
+    <div class="imp-grp">
+      ${syncAttiva() ? rigaImp({ href: '#impostazioni/iscritti', ico: 'persone', col: 'blu', tt: 'Iscritti', st: esc(testoIscritti(S.meta.clientiApp)), stId: 'stIscritti' }) : ''}
+      ${rigaImp({ href: '#impostazioni/prodotti', ico: 'stella', col: 'aran', tt: 'Prodotti del mese', st: mancano.length ? 'Da scegliere: ' + mancano.join(' e ') : `${esc(pS.nome)} · ${esc(pD.nome)}`, stCls: mancano.length ? 'warn' : '' })}
+      ${rigaImp({ href: '#impostazioni/vetrina', ico: 'etichetta', col: 'aran', tt: 'Vetrina', st: `${plur(nV, 'prodotto', 'prodotti')} · ${S.meta.vetrinaQuando ? 'aggiornata ' + quandoVetrina() : 'non ancora pubblicata'}` })}
+      ${rigaImp({ act: 'regole-apri', ico: 'lucchetto', col: 'viola', tt: 'Regole dei punti', st: testoRegole(R) })}
+    </div>
+
+    <div class="imp-sez">Negozio</div>
+    <div class="imp-grp">
+      ${rigaImp({ href: '#impostazioni/avvisi', ico: 'calendario', col: 'verde', tt: 'Avvisi di scadenza', st: `Secchi ${s.soglie.preferibilmente.join(' · ')} · freschi ${s.soglie.entro.join(' · ')}` })}
+      ${rigaImp({ href: '#impostazioni/riordino', ico: 'carrello', col: 'verde', tt: 'Da ordinare', st: s.scortaMin ? `Quando ne restano ${plur(s.scortaMin, 'pezzo', 'pezzi')}` : 'Mai da solo' })}
+      ${rigaImp({ href: '#impostazioni/solouscite', ico: 'uscita', col: 'verde', tt: 'Solo uscite', st: !nomiSU.length ? 'Nessuna' : nomiSU.length <= 2 ? esc(nomiSU.join(' · ')) : `${plur(su.length, 'categoria', 'categorie')} · ${plur(fs.length, 'fornitore', 'fornitori')}` })}
+      ${rigaImp({ href: '#impostazioni/sfuso', ico: 'sacco', col: 'verde', tt: 'Sfuso', st: `Sacco finito sotto il ${s.avanzoSfuso}%` })}
+      ${rigaImp({ href: '#impostazioni/catalogo', ico: 'catalogo', col: 'verde', tt: 'Catalogo', st: `${plur(S.prodotti.size, 'prodotto', 'prodotti')} · ${plur(S.fornitori.size, 'fornitore', 'fornitori')}` })}
+      ${rigaImp({ href: '#etichette', ico: 'codici', col: 'verde', tt: 'Etichette', st: 'Codici a barre da stampare' })}
+      ${rigaImp({ href: '#impostazioni/nome', ico: 'messaggio', col: 'verde', tt: 'Nome nei messaggi', st: esc(s.negozio) })}
+    </div>
+
+    <div class="imp-sez">Questo telefono</div>
+    <div class="imp-grp">
+      ${rigaImp({ href: '#impostazioni/collegamento', ico: 'sync', col: 'blu', tt: 'Collegamento', st: coll[0], stCls: coll[1] })}
+      ${no.interruttore ? rigaImp({ href: '#impostazioni/notifiche', ico: 'campana', col: 'blu', tt: 'Notifiche', st: no.st, destra: interruttoreNotifiche(no.on) })
+        : rigaImp({ href: '#impostazioni/notifiche', ico: 'campana', col: 'blu', tt: 'Notifiche', st: no.st, stCls: no.cls })}
+      ${rigaImp({ href: '#impostazioni/lettore', ico: 'lettore', col: 'blu', tt: 'Lettore', st: `Ultimo codice: <span id="diagCodice">${esc(ultimoCodice || 'nessuno')}</span>`, destra: '<button class="imp-pill" type="button" data-act="camera">Prova</button>' })}
+      ${rigaImp({ ico: 'scarica', col: 'blu', tt: 'App sul telefono', st: `Versione ${VERSIONE} · dati protetti: <span id="persist">${persistito == null ? '…' : persistito ? 'sì' : 'no'}</span>`, destra: installPrompt ? '<button class="imp-pill" type="button" data-act="installa">Installa</button>' : '' })}
+    </div>
+
+    <div class="imp-sez">Una volta sola</div>
+    <div class="imp-grp">
+      ${rigaImp({ href: '#impostazioni/foglio', ico: 'foglio', col: 'grigio', tt: 'Foglio Google', st: 'Listini e riepilogo del mese' })}
+      ${syncAttiva() ? rigaImp({ href: '#impostazioni/sicurezza', ico: 'scudo', col: 'grigio', tt: 'Sicurezza', st: 'Regole di Firebase da copiare' }) : ''}
+      ${rigaImp({ href: '#impostazioni/backup', ico: 'ripristina', col: 'grigio', tt: 'Ripristina', st: 'Sostituisce i dati con un backup' })}
+    </div>
+  </div>`;
+}
+
+/* --- le pagine delle righe --- */
+function pagBackup() {
   const lb = S.meta.lastBackup;
-  const html = `<div class="card"><h2>Backup su Drive</h2>
-      <p class="muted small">${syncAttiva() ? 'I dati sono anche sugli altri dispositivi collegati, ma il backup resta la copia di sicurezza.' : 'I dati stanno solo su questo telefono.'} Il backup crea un file: nel menu che si apre scegli <b>Drive</b>, poi in alto l'<b>account del negozio</b> e la cartella. Fallo ogni giorno a fine lavoro.</p>
-      <div class="faint">Ultimo backup: ${lb ? fmtDate(lb.slice(0, 10)) : 'mai'}</div>
-      <button class="btn primary block" type="button" data-act="backup">Fai backup ora</button>
-      <button class="btn block" type="button" data-act="ripristina">Ripristina da un backup</button></div>
-    ${cardSync()}
-    ${cardNotifiche()}
-    ${cardFoglio()}
-    ${cardTessere()}
-    ${cardClientiApp()}
-    ${cardRegole()}
-    ${cardSicurezza()}
-    <div class="card"><h2>Catalogo</h2>
-      <dl class="kv"><dt>Prodotti</dt><dd>${S.prodotti.size}</dd><dt>Fornitori</dt><dd>${S.fornitori.size}</dd><dt>Con codice a barre</dt><dd>${[...S.prodotti.values()].filter(p => (p.codici || []).length).length}</dd><dt>Confezioni in negozio</dt><dd>${lottiAttivi().length}</dd></dl>
-      <button class="btn block" type="button" data-act="import-catalogo">Carica catalogo dai listini</button>
-      <div class="faint small">Aggiunge solo prodotti e fornitori che non ci sono già.</div></div>
-    <div class="card" data-auto><h2>Avvisi di scadenza</h2>
-      <p class="muted small">Giorni prima della scadenza in cui il prodotto diventa rosso, arancione e giallo.</p>
-      ${['preferibilmente', 'entro'].map(t => `<div class="field" style="font-weight:600">${t === 'entro' ? 'Freschi (da consumarsi entro)' : 'Secchi e conserve (preferibilmente entro)'}
-        <div class="btn-grid" style="grid-template-columns:repeat(3,1fr)">${s.soglie[t].map((v, i) => `<label class="field"><span class="hint">${['rosso', 'arancione', 'giallo'][i]}</span><input type="number" inputmode="numeric" min="0" data-soglia="${t}|${i}" value="${v}"></label>`).join('')}</div></div>`).join('')}
-      <label class="field">Nome del negozio nei messaggi<input type="text" id="sNeg" value="${esc(s.negozio)}"></label>
-      <label class="field">Va da solo in «Da ordinare» quando ne restano (pezzi)<input type="number" inputmode="numeric" min="0" id="sScorta" value="${s.scortaMin}"></label>
-      <div class="faint small">Vale per tutti i prodotti a pezzi; nella scheda di un prodotto si può scrivere un numero diverso. 0 = mai da solo.</div>
-      <div class="faint small salva-stato" aria-live="polite">Ogni modifica si salva da sola.</div></div>
-    <div class="card"><h2>Solo uscite</h2>
-      <p class="muted small">Frutta e verdura e i prodotti di nostra produzione: per queste categorie non si registrano arrivi e inventario, al banco si scansionano e si scrive la quantità. Niente scadenze, niente «non risultava in negozio», niente ordini automatici.</p>
-      <div class="stack" id="sSoloUscite">${(() => { const su = catSoloUscite(), tutte = [...new Set([...categorieUsate(), ...su])].filter(c => c && c !== SENZA_CAT).sort((a, b) => (su.has(b) - su.has(a)) || a.localeCompare(b, 'it'));
-        return tutte.map(c => `<label class="check"><input type="checkbox" data-act="cat-solo-uscite" data-c="${esc(c)}" ${su.has(c) ? 'checked' : ''}> ${esc(c)}</label>`).join(''); })()}</div>
-      <h3 style="margin:12px 0 0">Fornitori</h3>
-      <div class="stack">${(() => { const fs = regolaSU().forn, lista = [...S.fornitori.values()].filter(f => fs.has(f.id)).sort((a, b) => a.nome.localeCompare(b.nome, 'it'));
-        return lista.map(f => `<label class="check"><input type="checkbox" data-act="forn-solo-uscite" data-f="${esc(f.id)}" checked> ${esc(f.nome)}</label>`).join('') || '<div class="faint small">Nessuno.</div>'; })()}
-        <div class="faint small">Per aggiungere un fornitore (es. Nostra produzione): nella sua scheda spunta «Solo uscite».</div></div></div>
-    <div class="card" data-auto><h2>Sfuso</h2>
-      <p class="muted small">Quando al sacco più vecchio resta meno di questa parte (polvere, pesate), l'app lo considera finito e passa al sacco dopo.</p>
-      <label class="field">Avanzo del sacco, in %<input type="number" inputmode="numeric" min="0" max="30" id="sAvanzo" value="${s.avanzoSfuso}"></label>
-      <div class="faint small salva-stato" aria-live="polite">Ogni modifica si salva da sola.</div>
-      <a class="btn block" href="#etichette">Etichette con codice a barre</a></div>
-    <div class="card"><h2>Prova del lettore</h2>
-      <p class="muted small">Scansiona un codice qualsiasi stando su questa pagina: qui sotto vedi cosa arriva al telefono.</p>
-      <dl class="kv"><dt>Ultimo codice letto</dt><dd id="diagCodice">${esc(ultimoCodice || 'nessuno')}</dd></dl>
-      <div class="faint small">Tasti ricevuti: <span id="diagTasti" style="font-family:ui-monospace,monospace;overflow-wrap:anywhere">${esc(tastiRicevuti.join(' ') || '—')}</span></div>
-      <button class="btn small" type="button" data-act="camera">Prova con la fotocamera</button></div>
-    <div class="card"><h2>Informazioni</h2>
-      <dl class="kv"><dt>Versione</dt><dd>${VERSIONE}</dd><dt>Dati protetti dalla pulizia del browser</dt><dd id="persist">${persistito == null ? '…' : persistito ? 'sì' : 'no'}</dd></dl>
-      ${installPrompt ? `<button class="btn block" type="button" data-act="installa">Installa l'app sul telefono</button>` : ''}</div>`;
+  return { title: 'Backup', html: `<div class="imp">
+    <p class="imp-testo">${syncAttiva() ? 'I dati sono anche sugli altri dispositivi collegati, ma il backup resta la copia di sicurezza.' : 'I dati stanno solo su questo telefono.'} Il backup crea un file: nel menu che si apre scegli <b>Drive</b>, poi in alto l'<b>account del negozio</b> e la cartella. Fallo ogni giorno a fine lavoro.</p>
+    <div class="imp-grp">${kvImp('Ultimo backup', lb ? fmtDate(lb.slice(0, 10)) : 'mai')}</div>
+    <div class="imp-azioni"><button class="imp-pill primo grande" type="button" data-act="backup">${svgI('nuvola')}Backup</button><button class="imp-pill danger grande" type="button" data-act="ripristina">Ripristina</button></div>
+    <p class="imp-nota">«Ripristina» sostituisce tutti i dati di questo telefono con quelli di un file di backup.${syncAttiva() ? ' Con più dispositivi collegati non si usa: i dati arrivano dagli altri.' : ''}</p>
+  </div>` };
+}
+function pagAvvisi() {
+  const s = settings(), col = ['#B3261E', '#C9661A', '#D4B000'], nomi = ['Rosso', 'Arancione', 'Giallo'];
+  const gruppo = (t, titolo) => `<div class="imp-sez">${titolo}</div><div class="imp-grp">${s.soglie[t].map((v, i) => `<div class="imp-riga"><span class="imp-pallino" style="background:${col[i]}"></span><span class="imp-tx"><span class="imp-tt">${nomi[i]}</span></span>${passoImp(`sg_${t}_${i}`, `data-soglia="${t}|${i}"`, v, { etichetta: `${titolo}, ${nomi[i].toLowerCase()}: giorni` })}</div>`).join('')}</div>`;
+  return { title: 'Avvisi di scadenza', html: `<div class="imp" data-auto>
+    <p class="imp-testo">Quanti giorni prima della scadenza il prodotto diventa rosso, arancione e giallo. Secchi e conserve sono quelli «da consumarsi preferibilmente entro», freschi quelli «da consumarsi entro».</p>
+    ${gruppo('preferibilmente', 'Secchi e conserve')}${gruppo('entro', 'Freschi')}
+    <p class="imp-nota salva-stato" aria-live="polite">Si salva da solo. I numeri sono giorni.</p>
+  </div>` };
+}
+function pagRiordino() {
+  return { title: 'Da ordinare', html: `<div class="imp" data-auto>
+    <p class="imp-testo">Un prodotto a pezzi va da solo in «Da ordinare» quando ne restano:</p>
+    <div class="imp-grp"><div class="imp-riga"><span class="imp-tx"><span class="imp-tt">Pezzi</span></span>${passoImp('sScorta', '', settings().scortaMin, { etichetta: 'Pezzi rimasti per andare in «Da ordinare»' })}</div></div>
+    <p class="imp-nota">Vale per tutti i prodotti a pezzi; nella scheda di un prodotto si può scrivere un numero diverso. 0 = mai da solo.</p>
+    <p class="imp-nota salva-stato" aria-live="polite">Si salva da solo.</p>
+  </div>` };
+}
+function pagSoloUscite() {
+  const su = catSoloUscite(), tutte = [...new Set([...categorieUsate(), ...su])].filter(c => c && c !== SENZA_CAT).sort((a, b) => (su.has(b) - su.has(a)) || a.localeCompare(b, 'it'));
+  const fs = regolaSU().forn, lista = [...S.fornitori.values()].filter(f => fs.has(f.id)).sort((a, b) => a.nome.localeCompare(b.nome, 'it'));
+  const sw = (attr, on, nome) => `<label class="imp-riga basso"><span class="imp-tx"><span class="imp-tt">${esc(nome)}</span></span><span class="imp-switch"><input type="checkbox" ${attr}${on ? ' checked' : ''}><span></span></span></label>`;
+  return { title: 'Solo uscite', html: `<div class="imp">
+    <p class="imp-testo">Frutta e verdura e i prodotti di nostra produzione: per queste categorie non si registrano arrivi e inventario, al banco si scansionano e si scrive la quantità. Niente scadenze, niente «non risultava in negozio», niente ordini automatici.</p>
+    <div class="imp-sez">Categorie</div>
+    ${tutte.length ? `<div class="imp-grp">${tutte.map(c => sw(`data-act="cat-solo-uscite" data-c="${esc(c)}"`, su.has(c), c)).join('')}</div>` : '<p class="imp-nota">Nessuna categoria.</p>'}
+    <div class="imp-sez">Fornitori</div>
+    ${lista.length ? `<div class="imp-grp">${lista.map(f => sw(`data-act="forn-solo-uscite" data-f="${esc(f.id)}"`, true, f.nome)).join('')}</div>` : ''}
+    <p class="imp-nota">${lista.length ? '' : 'Nessuno. '}Per aggiungere un fornitore (es. Nostra produzione): nella sua scheda spunta «Solo uscite».</p>
+  </div>` };
+}
+function pagSfuso() {
+  return { title: 'Sfuso', html: `<div class="imp" data-auto>
+    <p class="imp-testo">Quando al sacco più vecchio resta meno di questa parte (polvere, pesate), l'app lo considera finito e passa al sacco dopo.</p>
+    <div class="imp-grp"><div class="imp-riga"><span class="imp-tx"><span class="imp-tt">Avanzo del sacco</span><span class="imp-st">in %, da 0 a 30</span></span>${passoImp('sAvanzo', '', settings().avanzoSfuso, { max: 30, etichetta: 'Avanzo del sacco, in %' })}</div></div>
+    <p class="imp-nota salva-stato" aria-live="polite">Si salva da solo.</p>
+  </div>` };
+}
+function pagCatalogo() {
+  return { title: 'Catalogo', html: `<div class="imp">
+    <div class="imp-grp">${kvImp('Prodotti', S.prodotti.size)}${kvImp('Fornitori', S.fornitori.size)}${kvImp('Con codice a barre', [...S.prodotti.values()].filter(p => (p.codici || []).length).length)}${kvImp('Confezioni in negozio', lottiAttivi().length)}</div>
+    <div class="imp-azioni"><button class="imp-pill grande" type="button" data-act="import-catalogo">Importa</button></div>
+    <p class="imp-nota">«Importa» carica il catalogo dai listini (un file dell'app): aggiunge solo prodotti e fornitori che non ci sono già.</p>
+  </div>` };
+}
+function pagNome() {
+  return { title: 'Nome nei messaggi', html: `<div class="imp" data-auto>
+    <div class="imp-grp imp-campi"><label class="field">Nome del negozio nei messaggi<input type="text" id="sNeg" value="${esc(settings().negozio)}"></label></div>
+    <p class="imp-nota salva-stato" aria-live="polite">Si salva da solo.</p>
+  </div>` };
+}
+function pagLettore() {
+  return { title: 'Lettore', html: `<div class="imp">
+    <p class="imp-testo">Scansiona un codice qualsiasi stando su questa pagina: qui sotto vedi cosa arriva al telefono.</p>
+    <div class="imp-grp">${kvImp('Ultimo codice letto', `<span id="diagCodice">${esc(ultimoCodice || 'nessuno')}</span>`)}<div class="imp-riga imp-kv imp-alto"><span>Tasti ricevuti</span><b id="diagTasti" class="imp-mono">${esc(tastiRicevuti.join(' ') || '—')}</b></div></div>
+    <div class="imp-azioni"><button class="imp-pill grande" type="button" data-act="camera">${svgI('lettore')}Prova</button></div>
+    <p class="imp-nota">«Prova» apre la fotocamera.</p>
+  </div>` };
+}
+const PAG_IMP = {
+  backup: pagBackup, iscritti: pagIscritti, prodotti: pagProdottiMese, vetrina: pagVetrina, avvisi: pagAvvisi, riordino: pagRiordino,
+  solouscite: pagSoloUscite, sfuso: pagSfuso, catalogo: pagCatalogo, nome: pagNome, collegamento: pagCollegamento, notifiche: pagNotifiche,
+  lettore: pagLettore, foglio: pagFoglio, sicurezza: pagSicurezza
+};
+routes.impostazioni = arg => {
+  const pag = arg && Object.prototype.hasOwnProperty.call(PAG_IMP, arg) ? PAG_IMP[arg]() : null;
+  const r = pag || { title: 'Impostazioni', html: paginaImpostazioni(), mount: () => { if (syncAttiva()) setTimeout(() => aggiornaNumeriApp(), 0); } };
   return {
-    title: 'Impostazioni', html, back: '#home',
+    title: r.title, html: r.html, back: pag ? '#impostazioni' : '#home',
     onScan: code => { const el = $('#diagCodice'); if (el) el.textContent = code; toast('Lettura riuscita: ' + code); },
     mount: b => {
-      autoSalva(b, () => leggiImpostazioni(b));
-      if (navigator.storage && navigator.storage.persisted) navigator.storage.persisted().then(v => { persistito = v; const el = $('#persist'); if (el) el.textContent = v ? 'sì' : 'no'; });
+      if (b.querySelector('[data-auto]')) autoSalva(b, () => leggiImpostazioni(b));
+      if ($('#persist') && navigator.storage && navigator.storage.persisted) navigator.storage.persisted().then(v => { persistito = v; const el = $('#persist'); if (el) el.textContent = v ? 'sì' : 'no'; });
+      if (r.mount) r.mount(b);
     }
   };
 };
@@ -5184,17 +5340,9 @@ const NOMI_REGOLE = [
 const valoreRegola = (R, k) => { const p = k.split('.'); if (p[0] === 'm') return (R.missioni.find(x => x.id === p[1]) || {})[p[2]]; return p.length === 2 ? R[p[0]][p[1]] : R[k]; };
 const mostraRegola = (R, [k, , tipo]) => tipo === 'euro' ? euroTondi(valoreRegola(R, k)) : String(valoreRegola(R, k));
 const differenzeRegole = (a, b) => NOMI_REGOLE.filter(([k]) => valoreRegola(a, k) !== valoreRegola(b, k)).map(n => `${n[1]}: ${mostraRegola(a, n)} → ${mostraRegola(b, n)}`);
-function cardRegole() {
-  const R = Punti.REGOLE, vers = Punti.versioni(), ult = vers[vers.length - 1];
-  return `<div class="card"><h2>Regole dei punti</h2>
-    <dl class="kv"><dt>Punti per euro</dt><dd>${R.ppe.tutti} · bottega ${R.ppe.bottega} · Salvali tu ${R.ppe.salvali} · ultimi giorni ${R.ppe.ultimi}</dd>
-      <dt>Buono</dt><dd>${euroTondi(R.valoreBuonoCent)} ogni ${R.sogliaBuono} punti, su una spesa da ${euroTondi(R.spesaMinimaBuonoCent)}</dd><dt>Benvenuto</dt><dd>${R.iscrizione} punti</dd></dl>
-    <div class="faint small">${ult ? `Ultimo cambio: ${esc(dataOra(ult.dal))}` : 'Sono le regole di partenza.'} Si cambiano da qualsiasi telefono del negozio con il PIN, e valgono da subito.</div>
-    <button class="btn block" type="button" data-act="regole-apri">Cambia le regole (PIN)</button></div>`;
-}
 routes.regole = () => {
   const titolo = 'Regole dei punti';
-  if (!syncAttiva()) return { title: titolo, back: '#impostazioni', html: '<div class="card"><p>Per le regole dei punti il dispositivo deve essere collegato (Impostazioni › Sincronizzazione).</p></div>' };
+  if (!syncAttiva()) return { title: titolo, back: '#impostazioni', html: '<div class="card"><p>Per le regole dei punti il dispositivo deve essere collegato (Impostazioni › Collegamento).</p></div>' };
   if (Date.now() > REG_SBLOCCO) { setTimeout(() => vai('#impostazioni'), 0); return { title: titolo, html: '' }; }
   const R = Punti.REGOLE, m = id => R.missioni.find(x => x.id === id), L = Punti.LIMITI;
   const n = (id, et, val, lim, { suff = '', step = 1, nota = '' } = {}) => `<label class="field">${et}<span style="display:flex;gap:8px;align-items:center"><input type="number" inputmode="decimal" id="${id}" value="${val}" min="${lim[0]}" max="${lim[1]}" step="${step}" style="max-width:130px">${suff ? `<span class="faint">${suff}</span>` : ''}</span>${nota ? `<span class="hint">${nota}</span>` : ''}</label>`;
@@ -5223,9 +5371,9 @@ routes.regole = () => {
       ${n('rMpP', 'Pane della settimana: punti', m('pane').punti, L['missioni.punti'], { suff: 'punti' })}${n('rMpN', 'comprato in quanti giorni della stessa settimana', m('pane').serve, L['missioni.serve.pane'], { suff: 'giorni' })}
       ${n('rMdP', 'Dolce del mese: punti', m('dolce').punti, L['missioni.punti'], { suff: 'punti' })}</div>
     <div class="card">
-      <button class="btn primary block" type="button" data-act="regole-salva">Salva: valgono da subito</button>
-      <button class="btn block" type="button" data-act="regole-partenza">Torna alle regole di partenza</button>
-      <button class="btn block" type="button" data-act="regole-pin">Cambia il PIN</button></div>
+      <button class="btn primary block" type="button" data-act="regole-salva">Salva</button>
+      <button class="btn block" type="button" data-act="regole-partenza">Iniziali</button>
+      <button class="btn block" type="button" data-act="regole-pin">PIN</button></div>
     <div class="card"><h2>Cambi fatti</h2>${vers.length ? `<div class="list">${vers.map((v, i) => `<div class="item"><div class="main"><div class="name">${esc(dataOra(v.dal))}</div><div class="sub">${esc((doc[i] && doc[i].nota) || '')}${doc[i] && doc[i].dispositivo ? ' · ' + esc(doc[i].dispositivo) : ''}</div></div></div>`).join('')}</div>` : '<div class="faint small">Nessun cambio: sono le regole di partenza.</div>'}</div>` };
 };
 function leggiModuloRegole() {
@@ -5264,14 +5412,14 @@ A['regole-partenza'] = async () => {
   await salvaRegole(Punti.BASE, 'Regole di partenza: ' + diff.join(' · '));
 };
 A['regole-apri'] = async () => {
-  if (!syncAttiva()) return toast('Prima collega il dispositivo (Sincronizzazione)', { err: true });
+  if (!syncAttiva()) return toast('Prima collega il dispositivo (Impostazioni › Collegamento)', { err: true });
   if (Date.now() < REG_SBLOCCO) return vai('#regole');
   let pin;
   try { pin = await leggiPin(); } catch (e) { return toast('Per le regole serve internet: ' + e.message, { err: true }); }
   if (!pin) return finestraNuovoPin(false);
   openModal(`${mhead('Regole dei punti')}<form id="fPin" class="stack"><label class="field">PIN<input type="password" inputmode="numeric" autocomplete="off" id="pinIn" required></label>
     <div class="faint small" id="pinErr" aria-live="polite"></div><button class="btn primary block" type="submit">Apri</button>
-    <button class="btn block" type="button" data-act="regole-pin-perso">PIN dimenticato</button></form>`, b => {
+    <button class="btn block" type="button" data-act="regole-pin-perso">Dimenticato?</button></form>`, b => {
     const inp = b.querySelector('#pinIn'), err = b.querySelector('#pinErr'); inp.focus();
     b.querySelector('#fPin').onsubmit = async e => {
       e.preventDefault();
@@ -5286,7 +5434,7 @@ function finestraNuovoPin(cambio) {
     <p class="muted small">${cambio ? '' : 'Serve per aprire le regole dei punti da qualsiasi telefono del negozio. '}Da 4 a 8 cifre.</p>
     <label class="field">PIN<input type="password" inputmode="numeric" autocomplete="new-password" id="pin1" required></label>
     <label class="field">Scrivilo di nuovo<input type="password" inputmode="numeric" autocomplete="new-password" id="pin2" required></label>
-    <div class="faint small" id="pinErr" aria-live="polite"></div><button class="btn primary block" type="submit">Salva il PIN</button></form>`, b => {
+    <div class="faint small" id="pinErr" aria-live="polite"></div><button class="btn primary block" type="submit">Salva</button></form>`, b => {
     b.querySelector('#pin1').focus();
     b.querySelector('#fPinN').onsubmit = async e => {
       e.preventDefault();
@@ -5375,14 +5523,15 @@ service cloud.firestore {
 }
 `;
 }
-function cardSicurezza() {
-  if (!syncAttiva()) return '';
+function pagSicurezza() {
+  if (!syncAttiva()) return { title: 'Sicurezza', html: '<div class="imp"><p class="imp-testo">Prima collega il dispositivo (Impostazioni › Collegamento).</p></div>' };
   const uid = uidNegozio();
-  return `<div class="card"><h2>Sicurezza di Firebase</h2>
-    <p class="muted small">Le regole di Firebase decidono chi legge e scrive i dati. Queste riconoscono il negozio dal codice del suo account, non solo dall'email, e lasciano ai clienti solo la loro tessera, la vetrina e le regole dei punti.</p>
-    <dl class="kv"><dt>Account</dt><dd>${esc((S.meta.syncAuth || {}).email || '')}</dd><dt>Codice (UID)</dt><dd style="word-break:break-all">${uid ? esc(uid) : 'non letto: ricollega il dispositivo'}</dd></dl>
-    ${uid ? `<button class="btn block" type="button" data-act="regole-fs-copia">Copia le regole di Firebase</button>
-    <div class="faint small">Poi, nella console di Firebase: Firestore Database › Regole › cancella tutto › incolla › Pubblica.</div>` : ''}</div>`;
+  return { title: 'Sicurezza', html: `<div class="imp">
+    <p class="imp-testo">Le regole di Firebase decidono chi legge e scrive i dati. Queste riconoscono il negozio dal codice del suo account, non solo dall'email, e lasciano ai clienti solo la loro tessera, la vetrina e le regole dei punti.</p>
+    <div class="imp-grp">${kvImp('Account', esc((S.meta.syncAuth || {}).email || ''))}${kvImp('Codice (UID)', uid ? esc(uid) : 'non letto: ricollega il dispositivo')}</div>
+    ${uid ? `<div class="imp-azioni"><button class="imp-pill grande" type="button" data-act="regole-fs-copia">Copia</button></div>
+    <p class="imp-nota">«Copia» copia le regole. Poi, nella console di Firebase: Firestore Database › Regole › cancella tutto › incolla › Pubblica.</p>` : ''}
+  </div>` };
 }
 A['regole-fs-copia'] = async () => {
   const uid = uidNegozio(); if (!uid) return;
@@ -5424,15 +5573,15 @@ function numeriClientiApp(c, mese = todayISO().slice(0, 7), giorno = todayISO())
   };
 }
 function htmlClientiApp(c) {
-  if (!c) return '<h2>App clienti</h2><div class="faint small">Leggo gli iscritti…</div>';
+  if (!c) return '<p class="imp-nota">Leggo gli iscritti…</p>';
   const n = numeriClientiApp(c);
-  return `<h2>App clienti</h2>
-    <div class="stats" style="grid-template-columns:1fr 1fr"><div class="stat green"><b>${n.iscritti}</b><span>iscritti${n.iscrittiMese ? ` · ${n.iscrittiMese} questo mese` : ''}</span></div>
+  return `<div class="stats" style="grid-template-columns:1fr 1fr"><div class="stat green"><b>${n.iscritti}</b><span>iscritti${n.iscrittiMese ? ` · ${n.iscrittiMese} questo mese` : ''}</span></div>
       <div class="stat"><b>${n.installati}</b><span>con l'app installata${n.iscritti ? ` · ${Math.round(n.installati / n.iscritti * 100)}%` : ''}</span></div></div>
-    <dl class="kv"><dt>Nuovi oggi</dt><dd>${n.iscrittiGiorno} iscritti · ${n.installatiGiorno} installata</dd><dt>Con almeno una spesa</dt><dd>${n.conSpesa} su ${n.iscritti}</dd></dl>
-    <div class="faint small">Letti alle ${fmtOra(c.letto)}. «Installata» conta chi apre l'app dalla sua icona, dalla versione 1.4.0 dell'app e con le regole di Firebase nuove (Sicurezza di Firebase › Copia le regole).</div>
-    <button class="btn block" type="button" data-act="clienti-app-aggiorna">Aggiorna i numeri</button>`;
+    <div class="imp-grp" style="margin-top:12px">${kvImp('Nuovi oggi', `${n.iscrittiGiorno} iscritti · ${n.installatiGiorno} installata`)}${kvImp('Con almeno una spesa', `${n.conSpesa} su ${n.iscritti}`)}</div>
+    <p class="imp-nota">Letti alle ${fmtOra(c.letto)}. «Installata» conta chi apre l'app dalla sua icona, dalla versione 1.4.0 dell'app e con le regole di Firebase nuove (Impostazioni › Sicurezza › Copia).</p>
+    <div class="imp-azioni"><button class="imp-pill grande" type="button" data-act="clienti-app-aggiorna">Aggiorna</button></div>`;
 }
+const testoIscritti = c => { if (!c) return 'Leggo…'; const n = numeriClientiApp(c); return `${n.iscritti} · ${n.installati} con l'app installata`; };
 function htmlIscrittiChiusura(giorno = todayISO()) {
   const c = S.meta.clientiApp;
   if (!c) return '<div class="faint small">App clienti: leggo gli iscritti…</div>';
@@ -5446,42 +5595,52 @@ function htmlIscrittiMese(mese) {
   return `<div class="stat"><b>${n.iscrittiMese}</b><span>${n.iscrittiMese === 1 ? 'Nuovo iscritto' : 'Nuovi iscritti'} all'app nel mese</span></div>
     <div class="stat"><b>${n.installatiMese}</b><span>Hanno installato l'app nel mese</span></div>`;
 }
-function cardClientiApp() {
-  if (!syncAttiva()) return '';
-  setTimeout(() => aggiornaNumeriApp(), 0);
-  return `<div class="card" id="cardApp">${htmlClientiApp(S.meta.clientiApp)}</div>`;
+function pagIscritti() {
+  if (!syncAttiva()) return { title: 'Iscritti', html: '<div class="imp"><p class="imp-testo">Per vedere gli iscritti il dispositivo deve essere collegato (Impostazioni › Collegamento).</p></div>' };
+  return { title: 'Iscritti', html: `<div class="imp"><div id="cardApp">${htmlClientiApp(S.meta.clientiApp)}</div></div>`, mount: () => setTimeout(() => aggiornaNumeriApp(), 0) };
 }
 async function aggiornaNumeriApp(forza = false) {
   try { await leggiClientiApp(forza); }
-  catch (e) { const el = $('#cardApp'); if (el && !S.meta.clientiApp) el.innerHTML = `<h2>App clienti</h2><div class="faint small">Non riesco a leggere gli iscritti: ${esc(e.message)}</div>`; if (forza) toast('Iscritti non letti: ' + e.message, { err: true }); return; }
+  catch (e) {
+    const el = $('#cardApp'); if (el && !S.meta.clientiApp) el.innerHTML = `<p class="imp-nota">Non riesco a leggere gli iscritti: ${esc(e.message)}</p>`;
+    const st = $('#stIscritti'); if (st && !S.meta.clientiApp) st.textContent = 'Non letti';
+    if (forza) toast('Iscritti non letti: ' + e.message, { err: true }); return;
+  }
   const el = $('#cardApp'); if (el) el.innerHTML = htmlClientiApp(S.meta.clientiApp);
+  const st = $('#stIscritti'); if (st) st.textContent = testoIscritti(S.meta.clientiApp);
   const ch = $('#chIscritti'); if (ch) ch.innerHTML = htmlIscrittiChiusura();
   const cs = $('#cassaIscritti'); if (cs) cs.innerHTML = htmlIscrittiMese(cs.dataset.m);
   if (forza) toast('Numeri aggiornati');
 }
 A['clienti-app-aggiorna'] = () => aggiornaNumeriApp(true);
 
-function cardTessere() {
+function pagProdottiMese() {
   const conf = confTessere(), oggi = todayISO(), lun = Punti.util.lunedi(oggi), lun2 = Punti.util.lunedi(piuGiorni(7)), mese = oggi.slice(0, 7), dopo = Punti.util.lunedi(piuGiorni(35)).slice(0, 7);
-  const nomeP = id => { const p = id && prodotto(id); return p ? esc(p.nome) : '<span class="faint">da scegliere</span>'; };
-  const riga = (et, val, act, k) => `<div class="item"><div class="main"><div class="sub">${et}</div><div class="name">${val}</div></div><button class="btn small" type="button" data-act="${act}" data-k="${k}">Scegli</button></div>`;
-  const nInvio = (S.meta.speseClienti || []).length, v = calcolaVetrina();
-  const nVetrina = v.ultimi.length + v.salvali.length + v.bottega.length;
-  return `<div class="card"><h2>Tessere clienti</h2>
-    <p class="muted small">Al Banco, in Vendita, la tessera dell'app «La Spesa Sfusa per te» apre la spesa del cliente: i prodotti scansionati dopo gli danno i punti. La spesa si chiude con «Fine spesa», con un'altra tessera o dopo 5 minuti senza scansioni. Danno 2 punti per euro i prodotti di «Nostra produzione»; la missione del pane vale per quelli con «pane» nel nome.</p>
-    <div class="list">${riga('Prodotto della settimana dal ' + fmtDate(lun), nomeP((conf.settimanali || {})[lun]), 'tess-sett', lun)}
-      ${riga('Prodotto della settimana dal ' + fmtDate(lun2), nomeP((conf.settimanali || {})[lun2]), 'tess-sett', lun2)}
-      ${riga('Dolce del mese di ' + MESI[+mese.slice(5) - 1], nomeP((conf.dolciMese || {})[mese]), 'tess-dolce', mese)}
-      ${dopo !== mese ? riga('Dolce del mese di ' + MESI[+dopo.slice(5) - 1], nomeP((conf.dolciMese || {})[dopo]), 'tess-dolce', dopo) : ''}</div>
-    <div class="faint small">${nInvio ? `Spese dei clienti da mandare a Firebase: ${nInvio} (partono appena c'è internet)` : 'Tutte le spese dei clienti sono su Firebase.'}</div>
-    <h3>Vetrina dell'app (Promozioni)</h3>
-    <div class="faint small">Oggi: ${v.missioni.length} ${v.missioni.length === 1 ? 'missione' : 'missioni'}, ${v.ultimi.length} ultimi giorni (×4), ${v.salvali.length} «Salvali tu» (×3), ${v.bottega.length} di bottega (×2): ${nVetrina} prodotti.
-      ${S.meta.vetrinaQuando ? 'Pubblicata il ' + fmtDate(new Date(S.meta.vetrinaQuando).toISOString().slice(0, 10)) + ' alle ' + fmtOra(S.meta.vetrinaQuando) + '.' : 'Non ancora pubblicata.'} Si aggiorna da sola dopo ogni sincronizzazione.</div>
-    <button class="btn block" type="button" data-act="vetrina-ora" ${syncAttiva() ? '' : 'disabled'}>Aggiorna la vetrina adesso</button></div>`;
+  const nomeP = id => { const p = id && prodotto(id); return p ? esc(p.nome) : '<span class="imp-da">da scegliere</span>'; };
+  const nomeMese = m => { const t = MESI[+m.slice(5) - 1]; return t[0].toUpperCase() + t.slice(1); };
+  const riga = (et, val, act, k) => `<div class="imp-riga"><span class="imp-tx"><span class="imp-st">${et}</span><span class="imp-tt">${val}</span></span><button class="imp-pill" type="button" data-act="${act}" data-k="${k}">Scegli</button></div>`;
+  const nInvio = (S.meta.speseClienti || []).length;
+  return { title: 'Prodotti del mese', html: `<div class="imp">
+    <div class="imp-sez">Prodotto della settimana</div>
+    <div class="imp-grp">${riga('Dal ' + fmtDate(lun), nomeP((conf.settimanali || {})[lun]), 'tess-sett', lun)}${riga('Dal ' + fmtDate(lun2), nomeP((conf.settimanali || {})[lun2]), 'tess-sett', lun2)}</div>
+    <div class="imp-sez">Dolce del mese</div>
+    <div class="imp-grp">${riga(nomeMese(mese), nomeP((conf.dolciMese || {})[mese]), 'tess-dolce', mese)}${dopo !== mese ? riga(nomeMese(dopo), nomeP((conf.dolciMese || {})[dopo]), 'tess-dolce', dopo) : ''}</div>
+    <p class="imp-testo">Al Banco, in Vendita, la tessera dell'app «La Spesa Sfusa per te» apre la spesa del cliente: i prodotti scansionati dopo gli danno i punti. La spesa si chiude con «Fine spesa», con un'altra tessera o dopo 5 minuti senza scansioni. Danno ${Punti.REGOLE.ppe.bottega} punti per euro i prodotti di «Nostra produzione»; la missione del pane vale per quelli con «pane» nel nome.</p>
+    <p class="imp-nota">${nInvio ? `Spese dei clienti da mandare a Firebase: ${nInvio} (partono appena c'è internet)` : 'Tutte le spese dei clienti sono su Firebase.'}</p>
+  </div>` };
 }
-A['tess-sett'] = el => pickerModal({ title: 'Prodotto della settimana', intro: `<div class="faint small">Dal ${fmtDate(el.dataset.k)}: chi lo compra in 4 settimane del mese prende 20 punti.</div>`,
+function pagVetrina() {
+  const v = calcolaVetrina(), R = Punti.REGOLE, n = v.ultimi.length + v.salvali.length + v.bottega.length;
+  return { title: 'Vetrina', html: `<div class="imp">
+    <p class="imp-testo">I prodotti che l'app dei clienti mostra in «Promozioni». Oggi: ${plur(n, 'prodotto', 'prodotti')}.</p>
+    <div class="imp-grp">${kvImp('Missioni', v.missioni.length)}${kvImp(`Ultimi giorni (×${R.ppe.ultimi})`, v.ultimi.length)}${kvImp(`«Salvali tu» (×${R.ppe.salvali})`, v.salvali.length)}${kvImp(`Di bottega (×${R.ppe.bottega})`, v.bottega.length)}${kvImp('Pubblicata', S.meta.vetrinaQuando ? quandoVetrina() : 'non ancora')}</div>
+    <div class="imp-azioni"><button class="imp-pill grande" type="button" data-act="vetrina-ora"${syncAttiva() ? '' : ' disabled'}>Aggiorna</button></div>
+    <p class="imp-nota">Si aggiorna da sola dopo ogni sincronizzazione.</p>
+  </div>` };
+}
+A['tess-sett'] = el => pickerModal({ title: 'Prodotto della settimana', intro: (() => { const m = Punti.REGOLE.missioni.find(x => x.id === 'settimana') || {}; return `<div class="faint small">Dal ${fmtDate(el.dataset.k)}: chi lo compra in ${m.serve} settimane del mese prende ${m.punti} punti.</div>`; })(),
   onPick: async p => { const st = S.meta.settings || {}; await setMeta('settings', { ...st, settimanali: { ...(st.settimanali || {}), [el.dataset.k]: p.id } }); render(); toast('Prodotto della settimana: ' + p.nome); } });
-A['tess-dolce'] = el => pickerModal({ title: 'Dolce del mese', intro: '<div class="faint small">Chi lo compra nel mese prende 10 punti.</div>',
+A['tess-dolce'] = el => pickerModal({ title: 'Dolce del mese', intro: `<div class="faint small">Chi lo compra nel mese prende ${(Punti.REGOLE.missioni.find(x => x.id === 'dolce') || {}).punti} punti.</div>`,
   onPick: async p => { const st = S.meta.settings || {}; await setMeta('settings', { ...st, dolciMese: { ...(st.dolciMese || {}), [el.dataset.k]: p.id } }); render(); toast('Dolce del mese: ' + p.nome); } });
 
 A['annulla-ultimo'] = () => annullaUltimo().catch(e => toast('Non riesco ad annullare: ' + e.message, { err: true }));
@@ -5642,7 +5801,7 @@ A['sync-collega'] = async el => {
   } catch (e) {
     if (!S.meta.syncDev) await setMeta('syncAuth', null);
     toast(e.message, { err: true });
-    if (document.contains(el)) { el.disabled = false; el.textContent = 'Collega questo dispositivo'; }
+    if (document.contains(el)) { el.disabled = false; el.textContent = 'Collega'; }
   }
 };
 A['foglio-copia'] = async el => {
@@ -5653,12 +5812,18 @@ A['foglio-copia'] = async el => {
     toast(el.dataset.breve ? 'Codice breve copiato: incollalo in Apps Script' : 'Codice copiato: incollalo in Apps Script');
   } catch (e) { window.open(file, '_blank'); toast('Si apre il codice: selezionalo tutto e copialo', { ms: 6000 }); }
 };
-A['push-on'] = async el => {
-  el.disabled = true; el.textContent = 'Un momento…';
-  try { await attivaNotifiche(); toast('Notifiche attive: ogni mattina le scadenze'); } catch (e) { toast(e.message, { err: true }); }
+A['push-cambia'] = async el => {
+  if (el.checked) { el.disabled = true; try { await attivaNotifiche(); toast('Notifiche attive: ogni mattina le scadenze'); } catch (e) { toast(e.message, { err: true }); } }
+  else { try { await disattivaNotifiche(); toast('Notifiche disattivate su questo telefono'); } catch (e) { toast(e.message, { err: true }); } }
   render();
 };
-A['push-off'] = async () => { try { await disattivaNotifiche(); toast('Notifiche disattivate su questo telefono'); } catch (e) { toast(e.message, { err: true }); } render(); };
+A['imp-passo'] = el => {
+  const i = document.getElementById(el.dataset.for); if (!i) return;
+  const min = i.min !== '' ? +i.min : -Infinity, max = i.max !== '' ? +i.max : Infinity;
+  const v = Math.min(max, Math.max(min, (parseInt(i.value, 10) || 0) + +el.dataset.d));
+  if (String(v) === i.value) return;
+  i.value = v; i.dispatchEvent(new Event('change', { bubbles: true }));
+};
 /* stesso testo della notifica del mattino: copia di testoScadenze in notifiche/scadenze.mjs (se cambi qui, cambia anche là) */
 function testoNotifica(voci) {
   if (!voci.length) return null;
@@ -6147,12 +6312,19 @@ A['f-elimina'] = async el => {
 };
 /* impostazioni */
 function leggiImpostazioni(b) {
-  if (!b.querySelector('#sNeg') || current.name !== 'impostazioni') return null;
-  const s0 = settings(), soglie = JSON.parse(JSON.stringify(s0.soglie));
-  b.querySelectorAll('[data-soglia]').forEach(i => { const [t, k] = i.dataset.soglia.split('|'); soglie[t][+k] = Math.max(0, parseInt(i.value, 10) || 0); });
-  for (const t in soglie) soglie[t].sort((x, y) => x - y);
-  const av = parseInt(b.querySelector('#sAvanzo').value, 10), sc = parseInt(b.querySelector('#sScorta').value, 10);
-  const nuovo = { ...(S.meta.settings || {}), soglie, negozio: b.querySelector('#sNeg').value.trim() || DEFAULT_SETTINGS.negozio, avanzoSfuso: isNaN(av) ? DEFAULT_SETTINGS.avanzoSfuso : Math.min(30, Math.max(0, av)), scortaMin: isNaN(sc) ? s0.scortaMin : Math.max(0, sc) };
+  if (current.name !== 'impostazioni') return null;
+  const q = x => b.querySelector(x), num = x => parseInt(q(x).value, 10);
+  if (!q('[data-soglia]') && !q('#sNeg') && !q('#sAvanzo') && !q('#sScorta')) return null;
+  const s0 = settings(), nuovo = { ...(S.meta.settings || {}) };
+  if (q('[data-soglia]')) {
+    const soglie = JSON.parse(JSON.stringify(s0.soglie));
+    b.querySelectorAll('[data-soglia]').forEach(i => { const [t, k] = i.dataset.soglia.split('|'); soglie[t][+k] = Math.max(0, parseInt(i.value, 10) || 0); });
+    for (const t in soglie) soglie[t].sort((x, y) => x - y);
+    nuovo.soglie = soglie;
+  }
+  if (q('#sNeg')) nuovo.negozio = q('#sNeg').value.trim() || DEFAULT_SETTINGS.negozio;
+  if (q('#sAvanzo')) { const av = num('#sAvanzo'); nuovo.avanzoSfuso = isNaN(av) ? DEFAULT_SETTINGS.avanzoSfuso : Math.min(30, Math.max(0, av)); }
+  if (q('#sScorta')) { const sc = num('#sScorta'); nuovo.scortaMin = isNaN(sc) ? s0.scortaMin : Math.max(0, sc); }
   return { salva: async () => { if (JSON.stringify(nuovo) === JSON.stringify(S.meta.settings || {})) return true; await setMeta('settings', nuovo); aggiornaBadge(); return true; } };
 }
 /* banco */
