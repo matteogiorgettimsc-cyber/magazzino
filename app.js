@@ -3,7 +3,7 @@
 (function () {
 'use strict';
 
-const VERSIONE = '1.44.0';
+const VERSIONE = '1.45.0';
 
 /* =========================================================
    Utilità
@@ -951,7 +951,7 @@ const prodottiFV = () => [...S.prodotti.values()].filter(p => catDi(p) === FV).s
 const prezzoFV = p => { const pr = prezzoVendita(p); return pr == null ? 'prezzo da scrivere' : fmtEuro(perUnita(p, pr)) + (isSfuso(p) ? ' ' + UNITA[unitaDi(p)].al : ' al pezzo'); };
 routes.frutta = () => {
   const lista = prodottiFV(), senzaCod = lista.filter(p => !(p.codici || []).length).length;
-  let html = `<div class="notice green"><span>Si vendono a peso (o a pezzo). Ogni prodotto ha il suo <b>codice a barre</b>: attacca l'etichetta alla cassetta o allo scaffale. Al Banco si scansiona e si scrivono i grammi.</span></div>
+  let html = `${segCat('v')}<div class="notice green"><span>Si vendono a peso (o a pezzo). Ogni prodotto ha il suo <b>codice a barre</b>: attacca l'etichetta alla cassetta o allo scaffale. Al Banco si scansiona e si scrivono i grammi.</span></div>
     <button class="btn primary block" type="button" data-act="fv-nuovo">+ Nuovo frutto o verdura</button>`;
   if (lista.length) {
     html += `<div class="section-title"><h2>Prodotti</h2><span class="count">${lista.length}</span></div>
@@ -2420,31 +2420,88 @@ function inviaOrdineModal(o) {
 /* =========================================================
    CATALOGO, PRODOTTO, FORNITORI
    ========================================================= */
-let CAT = { q: '', forn: '', cat: '', limite: 60, senzaCodice: false, sfuso: false, sel: null };   // sel: prodotti scelti per eliminarli (null = scelta spenta)
-const filtroCat = (limit = CAT.limite) => cerca(CAT.q, { fornitoreId: CAT.forn, limit, soloSenzaCodice: CAT.senzaCodice, soloSfuso: CAT.sfuso, categoria: CAT.cat });
+/* CATALOGO (nuovo dalla 1.45.0): si apre sui riquadri delle categorie; cercando, scegliendo una categoria, «Tutti i
+   prodotti» o un filtro si vede l'elenco. Il riquadro «Da sistemare» mostra i problemi del catalogo. Etichette e Listini
+   in Excel non stanno più qui: Impostazioni › Etichette, Fornitori › Listini in Excel. */
+const catVuoto = () => ({ q: '', forn: '', cat: '', limite: 60, senzaCodice: false, sfuso: false, sel: null, tutti: false, problema: '', tieni: false });
+let CAT = catVuoto();   // sel: prodotti scelti per eliminarli (null = scelta spenta); problema: 'prezzo' | 'iva'
+const PROBLEMI_CAT = { prezzo: 'Senza prezzo', iva: 'IVA diversa' };
+const ivaDiversaP = (p, IF) => haIva(p) && ivaDiversa(p.iva, IF.get(p.fornitoreId));
+function filtroCat(limit = CAT.limite) {
+  const r = cerca(CAT.q, { fornitoreId: CAT.forn, limit: Infinity, soloSenzaCodice: CAT.senzaCodice, soloSfuso: CAT.sfuso, categoria: CAT.cat });
+  let items = r.items;
+  if (CAT.problema) { const IF = ivePerFornitore(); items = items.filter(p => CAT.problema === 'prezzo' ? prezzoVendita(p) == null : ivaDiversaP(p, IF)); }
+  return { total: items.length, items: items.slice(0, limit) };
+}
+const aperturaCat = () => !CAT.sel && !CAT.q.trim() && !CAT.cat && !CAT.tutti && !CAT.forn && !CAT.senzaCodice && !CAT.sfuso && !CAT.problema;
+const ICO_GIU = '<path d="M6 9l6 6 6-6"/>', ICO_SX = '<path d="M15 5l-7 7 7 7"/>', ICO_X = '<path d="M6 6l12 12M18 6L6 18"/>';
+/* la scadenza nella riga: rossa, arancione o grigia con le soglie degli avvisi di scadenza (Impostazioni) */
+function scadeCat(p, s) {
+  const d = daysUntil(s), [a, , c] = soglie(p.tipoScadenza || 'preferibilmente');   // rossa come «rosso» delle Scadenze, arancione fino all'ultima soglia
+  const t = d < 0 ? 'scaduto il ' + fmtDate(s) : d === 0 ? 'scade oggi' : d === 1 ? 'scade domani' : 'scade ' + fmtDate(s);
+  return `<span class="ct-b ${d <= a ? 'dom' : d <= c ? 'vic' : 'sc'}">${t}</span>`;
+}
+function rigaCat(p, prima, IF, ctrl, sel) {
+  const g = giacenza(p.id), s = prima.get(p.id), pv = prezzoVendita(p);
+  const sub = [nomeForn(p.fornitoreId), p.sfuso ? 'sfuso' : '', p.formato && !/^sfuso$/i.test(p.formato.trim()) ? p.formato : ''].filter(Boolean).join(' · ');
+  const bd = [g ? `<span class="ct-b neg">${esc(fq(p, g))} in negozio</span>` : '', s ? scadeCat(p, s) : '',
+    pv == null ? '<span class="ct-b warn">senza prezzo</span>' : '', ivaDiversaP(p, IF) ? `<span class="ct-b red" title="IVA diversa da quella del fornitore">IVA ${fmtNum(+p.iva)}%</span>` : '',
+    ctrl.has(p.id) ? '<span class="ct-b warn">categoria da controllare</span>' : ''].join('');
+  const pr = pv == null ? '<span class="ct-pr no">–</span>' : `<span class="ct-pr">${fmtEuro(perUnita(p, pv))}${isSfuso(p) ? `<small>${UNITA[unitaDi(p)].al}</small>` : ''}</span>`;
+  const corpo = `<span class="ct-tx"><span class="ct-nm">${esc(p.nome)}</span><span class="ct-sb">${esc(sub)}</span>${bd ? `<span class="ct-bd">${bd}</span>` : ''}</span>${pr}`;
+  return sel ? `<label class="ct-riga sel"><input type="checkbox" data-sel="${esc(p.id)}" ${sel.has(p.id) ? 'checked' : ''}>${corpo}</label>`
+    : `<a class="ct-riga" href="#prodotto/${encodeURIComponent(p.id)}">${corpo}</a>`;
+}
 function catListHTML() {
   const res = filtroCat(), sel = CAT.sel;
-  if (!res.total) return `<div class="empty">Nessun prodotto.</div>`;
+  const testa = sel
+    ? `<div class="ct-sez"><b class="ct-sel-n" id="selN">${testoSel(sel.size, 'prodotto', 'prodotti')}</b><button class="ct-pill" type="button" data-act="cat-sel-tutti">Tutti</button><button class="ct-pill" type="button" data-act="cat-sel-nessuno">Nessuno</button><button class="ct-pill" type="button" data-act="cat-categoria">Categoria</button></div>`
+    : `<div class="ct-sez"><span>${res.total === 1 ? '1 prodotto' : res.total + ' prodotti'}${CAT.q.trim() ? '' : ' · A–Z'}</span>${res.total ? '<button class="ct-pill" type="button" data-act="cat-sel">Seleziona</button>' : ''}<button class="ct-pill scuro" type="button" data-act="nuovo-prodotto">${svgB(ICO_PIU, 18)}Nuovo</button></div>`;
+  if (!res.total) return `${testa}<div class="empty">Nessun prodotto.</div>`;
   const prima = new Map();
   for (const l of lottiAttivi()) if (l.scadenza) { const x = prima.get(l.prodottoId); if (!x || l.scadenza < x) prima.set(l.prodottoId, l.scadenza); }
-  const IF = ivePerFornitore();
-  const testa = sel
-    ? `<div class="row wrap"><b class="spacer" id="selN">${testoSel(sel.size, 'prodotto', 'prodotti')}</b><button class="btn small" type="button" data-act="cat-sel-tutti">Tutti i ${res.total}</button><button class="btn small" type="button" data-act="cat-sel-nessuno">Nessuno</button><button class="btn small" type="button" data-act="cat-categoria">Categoria…</button></div>`
-    : `<div class="row"><span class="faint spacer">${res.total} prodotti</span><button class="btn small" type="button" data-act="cat-sel">Seleziona</button></div>`;
-  return `${testa}<div class="list">${res.items.map(p => {
-    const g = giacenza(p.id), s = prima.get(p.id);
-    const pv = prezzoVendita(p);
-    // i segni (sfuso, codice, IVA…) stanno sotto il nome: accanto, sul telefono, schiacciavano il nome in colonna (1.29.1)
-    const segni = [p.sfuso ? '<span class="tag sfuso">sfuso</span>' : '', (p.codici || []).length ? '<span class="tag ok">codice</span>' : '',
-      haIva(p) && ivaDiversa(p.iva, IF.get(p.fornitoreId)) ? `<span class="tag red" title="IVA diversa da quella del fornitore">IVA ${fmtNum(+p.iva)}%</span>` : '',
-      pv == null ? '<span class="tag warn">senza prezzo</span>' : ''].join('');
-    const corpo = `<div class="main"><div class="name">${esc(p.nome)}</div>
-      <div class="sub">${esc(nomeForn(p.fornitoreId))}${p.formato ? ' · ' + esc(p.formato) : ''}${g ? ' · in negozio ' + fq(p, g) : ''}${s ? ' · scade ' + fmtDate(s) : ''}</div>
-      ${segni ? `<div class="segni">${segni}</div>` : ''}</div>
-      ${pv == null ? '' : `<span class="prezzo cat-prezzo">${prezzoBreve(p)}${p.prezzoManuale != null ? '<small>a mano</small>' : ''}</span>`}`;
-    return sel ? `<label class="item sel-riga"><input type="checkbox" data-sel="${esc(p.id)}" ${sel.has(p.id) ? 'checked' : ''}>${corpo}</label>`
-      : `<a class="item" href="#prodotto/${encodeURIComponent(p.id)}">${corpo}<span class="chev">›</span></a>`;
-  }).join('')}</div>${res.total > res.items.length ? `<button class="btn block" type="button" data-act="cat-altri">Mostra altri (${res.total - res.items.length})</button>` : ''}`;
+  const IF = ivePerFornitore(), ctrl = new Set(daControllare().map(p => p.id));
+  return `${testa}<div class="ct-lista">${res.items.map(p => rigaCat(p, prima, IF, ctrl, sel)).join('')}</div>${res.total > res.items.length ? '<button class="ct-pill largo" type="button" data-act="cat-altri">Altri</button>' : ''}`;
+}
+/* i filtri in una riga: «Categorie» torna all'apertura, quelli attivi si tolgono con la × */
+function filtriCat(ap) {
+  const forn = [...S.fornitori.values()].sort((a, b) => a.nome.localeCompare(b.nome, 'it')), x = svgB(ICO_X, 14);
+  let h = '';
+  if (!ap && !CAT.sel) h += `<button class="ct-chip" type="button" data-act="cat-apertura">${svgB(ICO_SX, 16)}Categorie</button>`;
+  if (CAT.tutti && !CAT.cat) h += `<button class="ct-chip on" type="button" data-act="cat-togli" data-k="tutti">Tutti i prodotti ${x}</button>`;
+  if (CAT.cat) h += `<button class="ct-chip on" type="button" data-act="cat-togli" data-k="cat">${esc(CAT.cat)} ${x}</button>`;
+  if (CAT.problema) h += `<button class="ct-chip on" type="button" data-act="cat-togli" data-k="problema">${PROBLEMI_CAT[CAT.problema]} ${x}</button>`;
+  h += `<label class="ct-chip ct-sel ${CAT.forn ? 'on' : ''}"><select id="catF" aria-label="Fornitore"><option value="">Fornitore</option>${forn.map(f => `<option value="${esc(f.id)}" ${CAT.forn === f.id ? 'selected' : ''}>${esc(f.nome)}</option>`).join('')}</select>${svgB(ICO_GIU, 14)}</label>`;
+  for (const [k, l] of [['sfuso', 'Sfuso'], ['senzaCodice', 'Senza codice']]) h += `<button class="ct-chip ${CAT[k] ? 'on' : ''}" type="button" data-act="cat-filtro" data-k="${k}" aria-pressed="${!!CAT[k]}">${l}</button>`;
+  return `<div class="ct-filtri" role="group" aria-label="Filtri">${h}</div>`;
+}
+function fixCat() {
+  const IF = ivePerFornitore(), ps = [...S.prodotti.values()];
+  const v = [[daControllare().length, 'categoria da controllare', 'href="#controllacategorie"'], [ps.filter(p => prezzoVendita(p) == null).length, 'senza prezzo', 'data-act="cat-problema" data-p="prezzo"'],
+    [ps.filter(p => ivaDiversaP(p, IF)).length, 'IVA diversa dal fornitore', 'data-act="cat-problema" data-p="iva"']].filter(x => x[0]);
+  if (!v.length) return '';
+  return `<section class="ct-fix" aria-label="Da sistemare"><div class="ct-fix-t">${svgB(ICO_AVVISO, 18)}Da sistemare</div>
+    <div class="ct-fix-r">${v.map(([n, t, attr]) => attr.startsWith('href') ? `<a class="ct-fix-v" ${attr}><b>${n}</b><small>${t}</small></a>` : `<button class="ct-fix-v" type="button" ${attr}><b>${n}</b><small>${t}</small></button>`).join('')}</div></section>`;
+}
+function riquadriCat() {
+  const n = new Map();
+  for (const p of S.prodotti.values()) { const c = catDi(p) || SENZA_CAT; if (c !== FV) n.set(c, (n.get(c) || 0) + 1); }   // frutta e verdura: scheda «Frutta»
+  const cats = [...n.keys()].filter(c => c !== SENZA_CAT).sort((a, b) => a.localeCompare(b, 'it'));
+  if (n.has(SENZA_CAT)) cats.push(SENZA_CAT);
+  return `<div class="ct-cats"><button class="ct-cat tutti" type="button" data-act="cat-tutti"><b>Tutti i prodotti</b><small>${S.prodotti.size} · dalla A alla Z</small>${FRECCIA_B}</button>
+    ${cats.map(c => `<button class="ct-cat ${c === SENZA_CAT ? 'senza' : ''}" type="button" data-act="cat-apri" data-c="${esc(c)}"><b>${esc(c)}</b><small>${n.get(c) === 1 ? '1 prodotto' : n.get(c) + ' prodotti'}</small></button>`).join('')}</div>`;
+}
+/* tutto quello che sta sotto la ricerca: si ridisegna mentre si scrive senza togliere il cursore dalla ricerca */
+function sottoCat() {
+  if (!S.prodotti.size) return `<div class="empty">Nessun prodotto.</div><button class="ct-pill scuro largo" type="button" data-act="nuovo-prodotto">${svgB(ICO_PIU, 18)}Nuovo</button>`;
+  const ap = aperturaCat();
+  if (!ap) return `${filtriCat(false)}<div id="catList" class="ct-elenco">${catListHTML()}</div>`;
+  return `${filtriCat(true)}${fixCat()}<div class="ct-sez"><span>Categorie</span><button class="ct-pill scuro" type="button" data-act="nuovo-prodotto">${svgB(ICO_PIU, 18)}Nuovo</button></div>${riquadriCat()}`;
+}
+function aggiornaCat() {
+  const s = $('#catSotto');
+  if (!s || current.name !== 'catalogo') { render(); return; }
+  s.innerHTML = sottoCat(); nomeQui(nomeCatalogo());
 }
 const testoSel = (n, uno, tanti) => n === 1 ? `1 ${uno} scelto` : `${n} ${tanti} scelti`;
 /* barra in fondo mentre si sceglie cosa eliminare */
@@ -2455,39 +2512,30 @@ function aggiornaSel(b, sel, uno, tanti) {
   if (t) t.textContent = testoSel(n, uno, tanti);
   if (d) { d.textContent = `Elimina ${n === 1 ? '1 ' + uno : n + ' ' + tanti}`; d.disabled = !n; }
 }
-const segCat = on => `<div class="segmented"><a href="#catalogo" class="${on === 'p' ? 'on' : ''}">Prodotti</a><a href="#fornitori" class="${on === 'f' ? 'on' : ''}">Fornitori</a></div>`;
-const nomeCatalogo = () => { const f = CAT.forn && fornitore(CAT.forn); return f ? 'Prodotti di ' + f.nome : CAT.cat ? 'Catalogo · ' + CAT.cat : 'Catalogo'; };
+const segCat = on => `<div class="segmented"><a href="#catalogo" class="${on === 'p' ? 'on' : ''}">Prodotti</a><a href="#fornitori" class="${on === 'f' ? 'on' : ''}">Fornitori</a><a href="#frutta" class="${on === 'v' ? 'on' : ''}">Frutta</a></div>`;
+const nomeCatalogo = () => { const f = CAT.forn && fornitore(CAT.forn); return f ? 'Prodotti di ' + f.nome : CAT.cat ? 'Catalogo · ' + CAT.cat : CAT.problema ? 'Catalogo · ' + PROBLEMI_CAT[CAT.problema] : 'Catalogo'; };
 routes.catalogo = arg => {
+  if (current.fresh && !current.ritorno) {   // arrivando da fuori si riparte dall'apertura; da un fornitore, i suoi prodotti
+    const tieni = CAT.tieni;
+    if (arg) CAT = { ...catVuoto(), forn: arg };
+    else if (!tieni) CAT = catVuoto();
+    CAT.tieni = false;
+  }
   if (current.fresh) CAT.sel = null;     // la scelta per eliminare si spegne uscendo dalla pagina
-  if (current.fresh && arg && !current.ritorno) { CAT.forn = arg; CAT.q = ''; CAT.limite = 60; }
-  const forn = [...S.fornitori.values()].sort((a, b) => a.nome.localeCompare(b.nome, 'it'));
-  const nFV = prodottiFV().length;
   const html = `${segCat('p')}
-    ${CAT.sel ? '' : `<a class="card tight" href="#frutta" style="text-decoration:none"><div class="row"><div class="spacer"><b>Reparto Frutta e verdura</b><div class="faint small">${nFV ? `${nFV} prodotti · prezzi ed etichette` : 'Aggiungi frutta e verdura con il loro codice a barre'}</div></div><span class="chev">›</span></div></a>`}
-    <input type="search" id="catQ" placeholder="Cerca per nome o codice" value="${esc(CAT.q)}" autocomplete="off">
-    <div class="row wrap"><select id="catF" style="flex:1;min-width:200px"><option value="">Tutti i fornitori</option>${forn.map(f => `<option value="${esc(f.id)}" ${CAT.forn === f.id ? 'selected' : ''}>${esc(f.nome)}</option>`).join('')}</select>
-      <label class="check"><input type="checkbox" id="catSC" ${CAT.senzaCodice ? 'checked' : ''}> Senza codice</label>
-      <label class="check"><input type="checkbox" id="catSF" ${CAT.sfuso ? 'checked' : ''}> Sfuso</label></div>
-    <select id="catC"><option value="">Tutte le categorie</option>${[...categorieUsate().filter(c => [...S.prodotti.values()].some(p => catDi(p) === c)), SENZA_CAT].map(c => `<option value="${esc(c)}" ${CAT.cat === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
-    ${!CAT.sel && daControllare().length ? avvisoCtrl(daControllare().length) : ''}
-    ${!CAT.sel && S.prodotti.size ? `<a class="btn block" href="#etichette">Etichette con codice a barre${nCoda() ? ` · ${nCoda()} da stampare` : ''}</a>` : ''}
-    ${!CAT.sel && S.prodotti.size ? '<button class="btn block" type="button" data-act="listini-excel">Listini in Excel: un foglio per fornitore</button>' : ''}
-    <div id="catList" class="stack">${catListHTML()}</div>
-    ${CAT.sel ? barraSel(CAT.sel.size, 'prodotto', 'prodotti', 'cat-elimina', 'cat-sel-fine') : '<button class="btn block" type="button" data-act="nuovo-prodotto">+ Nuovo prodotto</button>'}`;
+    <label class="ct-cerca">${svgB(ICO_CERCA, 22)}<input type="search" id="catQ" placeholder="Cerca o scansiona" value="${esc(CAT.q)}" autocomplete="off" aria-label="Cerca per nome o codice"></label>
+    <div id="catSotto" class="ct-sotto">${sottoCat()}</div>
+    ${CAT.sel ? barraSel(CAT.sel.size, 'prodotto', 'prodotti', 'cat-elimina', 'cat-sel-fine') : ''}`;
   return {
     title: 'Catalogo', html, back: arg && fornitore(arg) ? '#fornitore/' + encodeURIComponent(arg) : '#home', tab: 'catalogo', nome: nomeCatalogo(),
     mount: b => {
-      const upd = () => { CAT.limite = 60; b.querySelector('#catList').innerHTML = catListHTML(); nomeQui(nomeCatalogo()); };
-      b.querySelector('#catList').addEventListener('change', e => {
+      b.addEventListener('change', e => {
+        if (e.target.id === 'catF') { CAT.forn = e.target.value; CAT.limite = 60; aggiornaCat(); return; }
         const c = e.target.closest('[data-sel]'); if (!c || !CAT.sel) return;
         if (c.checked) CAT.sel.add(c.dataset.sel); else CAT.sel.delete(c.dataset.sel);
         aggiornaSel(b, CAT.sel, 'prodotto', 'prodotti');
       });
-      b.querySelector('#catQ').addEventListener('input', e => { CAT.q = e.target.value; upd(); });
-      b.querySelector('#catF').addEventListener('change', e => { CAT.forn = e.target.value; upd(); });
-      b.querySelector('#catSC').addEventListener('change', e => { CAT.senzaCodice = e.target.checked; upd(); });
-      b.querySelector('#catSF').addEventListener('change', e => { CAT.sfuso = e.target.checked; upd(); });
-      b.querySelector('#catC').addEventListener('change', e => { CAT.cat = e.target.value; upd(); });
+      b.querySelector('#catQ').addEventListener('input', e => { CAT.q = e.target.value; CAT.limite = 60; aggiornaCat(); });
     },
     onScan: code => { const p = byCode(code); if (p) location.hash = '#prodotto/' + encodeURIComponent(p.id); else collegaCodice(code, p2 => { location.hash = '#prodotto/' + encodeURIComponent(p2.id); }); }
   };
@@ -2763,6 +2811,11 @@ routes.prodotto = id => {
   };
 };
 let FSEL = null;   // fornitori scelti per eliminarli (null = scelta spenta)
+/* FORNITORI (dalla 1.45.0 nello stile delle Impostazioni): l'icona dice come si ordina; i listini in Excel stanno qui */
+const ICO_MAIL = '<rect x="3.5" y="5.5" width="17" height="13" rx="2"/><path d="M4 7l8 6 8-6"/>';
+const ICO_SITO = '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.6 3.5 5.5 3.5 8.5s-1 5.9-3.5 8.5c-2.5-2.6-3.5-5.5-3.5-8.5s1-5.9 3.5-8.5z"/>';
+const ICO_FOGLIO = '<rect x="4" y="3.5" width="16" height="17" rx="2"/><path d="M4 9.5h16M4 15h16M10 9.5v11"/>';
+const icoMetodo = m => ({ whatsapp: ['verde', ICO_MSG], email: ['blu', ICO_MAIL], telefono: ['viola', ICO_TEL], sito: ['blu', ICO_SITO], interno: ['aran', ICO_CASA] }[m] || ['grigio', ICO_FOGLIO]);
 routes.fornitori = () => {
   const counts = new Map(); for (const p of S.prodotti.values()) counts.set(p.fornitoreId, (counts.get(p.fornitoreId) || 0) + 1);
   const all = [...S.fornitori.values()];
@@ -2770,19 +2823,20 @@ routes.fornitori = () => {
   const ok = all.filter(f => !f.daNominare).sort((a, b) => a.nome.localeCompare(b.nome, 'it'));
   if (current.fresh) FSEL = null;
   if (FSEL) for (const id of [...FSEL]) if (!S.fornitori.has(id)) FSEL.delete(id);
-  const corpo = f => `<div class="main"><div class="name">${esc(f.nome)}</div><div class="sub">${counts.get(f.id) || 0} prodotti · ${METODI[f.metodo || '']}</div></div>${f.daNominare ? '<span class="tag warn">da nominare</span>' : ''}`;
-  const row = f => FSEL ? `<label class="item sel-riga"><input type="checkbox" data-sel="${esc(f.id)}" ${FSEL.has(f.id) ? 'checked' : ''}>${corpo(f)}</label>`
-    : `<a class="item" href="#fornitore/${encodeURIComponent(f.id)}">${corpo(f)}<span class="chev">›</span></a>`;
+  const nP = f => { const n = counts.get(f.id) || 0; return n === 1 ? '1 prodotto' : n + ' prodotti'; };
+  const corpo = f => { const [col, ico] = f.daNominare ? ['aran', ICO_AVVISO] : icoMetodo(f.metodo || '');
+    return `<span class="imp-ico ${col}">${svgB(ico, 20)}</span><span class="imp-tx"><span class="imp-tt">${esc(f.nome)}</span><span class="imp-st">${nP(f)} · ${f.daNominare ? 'nei listini mancava il nome' : METODI[f.metodo || '']}</span></span>${f.daNominare ? '<span class="ct-b warn">da nominare</span>' : ''}`; };
+  const row = f => FSEL ? `<label class="imp-riga ct-fsel"><input type="checkbox" data-sel="${esc(f.id)}" ${FSEL.has(f.id) ? 'checked' : ''}>${corpo(f)}</label>`
+    : `<a class="imp-riga" href="#fornitore/${encodeURIComponent(f.id)}">${corpo(f)}${FRECCIA}</a>`;
   const testa = FSEL
-    ? `<div class="row wrap"><b class="spacer" id="selN">${testoSel(FSEL.size, 'fornitore', 'fornitori')}</b><button class="btn small" type="button" data-act="for-sel-tutti">Tutti</button><button class="btn small" type="button" data-act="for-sel-nessuno">Nessuno</button></div>`
-    : `<div class="row"><span class="faint spacer">${all.length} fornitori</span><button class="btn small" type="button" data-act="for-sel">Seleziona</button></div>`;
+    ? `<div class="ct-sez"><b class="ct-sel-n" id="selN">${testoSel(FSEL.size, 'fornitore', 'fornitori')}</b><button class="ct-pill" type="button" data-act="for-sel-tutti">Tutti</button><button class="ct-pill" type="button" data-act="for-sel-nessuno">Nessuno</button></div>`
+    : `<div class="ct-sez"><span>Fornitori · ${ok.length}</span>${all.length ? '<button class="ct-pill" type="button" data-act="for-sel">Seleziona</button>' : ''}<button class="ct-pill scuro" type="button" data-act="nuovo-fornitore">${svgB(ICO_PIU, 18)}Nuovo</button></div>`;
   const html = `${segCat('f')}
-    ${all.length ? testa : ''}
-    ${dn.length ? `<div class="section-title"><h2>Da nominare</h2><span class="count">${dn.length}</span></div><div class="faint small">Nei listini questi fogli non avevano il nome del fornitore. Apri e scrivi il nome giusto.</div><div class="list">${dn.map(row).join('')}</div>` : ''}
-    <div class="section-title"><h2>Fornitori</h2><span class="count">${ok.length}</span></div>
-    <div class="list">${ok.map(row).join('') || '<div class="empty">Nessun fornitore.</div>'}</div>
-    ${!FSEL && S.prodotti.size ? '<button class="btn block" type="button" data-act="listini-excel">Listini in Excel: un foglio per fornitore</button>' : ''}
-    ${FSEL ? barraSel(FSEL.size, 'fornitore', 'fornitori', 'for-elimina', 'for-sel-fine') : '<button class="btn block" type="button" data-act="nuovo-fornitore">+ Nuovo fornitore</button>'}`;
+    ${dn.length ? `<div class="ct-sez"><span>Da nominare · ${dn.length}</span></div><div class="imp-grp">${dn.map(row).join('')}</div>` : ''}
+    ${testa}
+    ${ok.length ? `<div class="imp-grp">${ok.map(row).join('')}</div>` : '<div class="empty">Nessun fornitore.</div>'}
+    ${!FSEL && S.prodotti.size ? `<div class="ct-sez"><span>Listini</span></div><div class="imp-grp"><div class="imp-riga"><span class="imp-ico grigio">${svgB(ICO_FOGLIO, 20)}</span><span class="imp-tx"><span class="imp-tt">Listini in Excel</span><span class="imp-st">Un foglio per fornitore</span></span><button class="imp-pill" type="button" data-act="listini-excel">Scarica</button></div></div>` : ''}
+    ${FSEL ? barraSel(FSEL.size, 'fornitore', 'fornitori', 'for-elimina', 'for-sel-fine') : ''}`;
   return {
     title: 'Fornitori', html, back: '#catalogo', tab: 'catalogo',
     mount: b => b.addEventListener('change', e => {
@@ -5896,7 +5950,7 @@ A['cat-solo-uscite'] = async el => {
   aggiornaBadge();
   toast(on ? `${c}: solo uscite, niente arrivi e inventario` : `${c}: di nuovo con arrivi e inventario`);
 };
-A['cat-vedi'] = el => { CAT = { ...CAT, q: '', forn: '', cat: el.dataset.c, senzaCodice: false, sfuso: false, limite: 60, sel: null }; location.hash = '#catalogo'; };
+A['cat-vedi'] = el => { CAT = { ...catVuoto(), cat: el.dataset.c, tieni: true }; location.hash = '#catalogo'; };
 A['cat-categoria'] = () => { const ids = [...(CAT.sel || [])].filter(id => S.prodotti.has(id)); if (!ids.length) { toast('Scegli prima i prodotti', { err: true }); return; } categoriaModal(ids); };
 A['cassa-mod'] = el => cassaModal(el.dataset.d);
 A['fv-nuovo'] = () => fvNuovoModal();
@@ -6269,6 +6323,13 @@ A['ord-chiudi'] = async el => {
 A['cr-filtro'] = el => { CR.filtro = el.dataset.f; CR.limite = 40; render(); };
 A['cr-altri'] = () => { CR.limite += 60; $('#crList').innerHTML = crRigheHTML(); };
 A['cat-altri'] = () => { CAT.limite += 100; $('#catList').innerHTML = catListHTML(); };
+/* Catalogo (dalla 1.45.0): apertura, categorie, filtri */
+A['cat-apertura'] = () => { CAT = catVuoto(); const i = $('#catQ'); if (i) i.value = ''; aggiornaCat(); };
+A['cat-tutti'] = () => { CAT.tutti = true; CAT.limite = 60; aggiornaCat(); };
+A['cat-apri'] = el => { CAT.cat = el.dataset.c; CAT.limite = 60; aggiornaCat(); };
+A['cat-problema'] = el => { CAT.problema = el.dataset.p; CAT.limite = 60; aggiornaCat(); };
+A['cat-togli'] = el => { const k = el.dataset.k; CAT[k] = k === 'tutti' ? false : ''; CAT.limite = 60; aggiornaCat(); };
+A['cat-filtro'] = el => { const k = el.dataset.k; CAT[k] = !CAT[k]; CAT.limite = 60; aggiornaCat(); };
 A['nuovo-prodotto'] = () => nuovoProdottoModal({ fornitoreId: CAT.forn, onDone: p => { location.hash = '#prodotto/' + encodeURIComponent(p.id); } });
 let PSTATO = null;
 /* scheda prodotto: legge i campi adesso; il salvataggio vero (con le domande quando diventa sfuso) viene dopo */
