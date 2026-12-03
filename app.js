@@ -3,7 +3,7 @@
 (function () {
 'use strict';
 
-const VERSIONE = '1.43.0';
+const VERSIONE = '1.43.1';
 
 /* =========================================================
    Utilità
@@ -6771,7 +6771,7 @@ function schedaPk(o) {
   if (manca) html += `<div class="bn-manca"><b>${manca === 1 ? '1 prodotto non risultava' : manca + ' prodotti non risultavano'} in negozio alla conferma.</b> Forse manca un arrivo: registralo in Arrivi.</div>`;
   html += `<div class="pk-form" data-auto>
     <section class="pk-card"><span class="gr-lab">Cliente</span>
-      <label class="field">Nome o azienda<input type="text" id="pkNome" value="${esc(o.nome)}" autocomplete="off" ${o.nome ? '' : 'autofocus'}></label>
+      <label class="field">Nome o azienda<input type="text" id="pkNome" value="${esc(o.nome)}" autocomplete="off"></label>
       <label class="field">Telefono<input type="tel" id="pkTel" value="${esc(o.telefono)}" autocomplete="off"></label>
       <div class="pk-tasti"><button class="bn-pill" type="button" data-act="pk-chiama">${svgB(ICO_TEL, 18)}Chiama</button><button class="bn-pill" type="button" data-act="pk-avvisa">${svgB(ICO_MSG, 18)}Avvisa</button></div>
       <label class="pk-check"><input type="checkbox" id="pkFatt" ${o.fattura ? 'checked' : ''}><span>Vuole la fattura <small>(dati nelle note)</small></span></label>
@@ -6799,7 +6799,10 @@ function schedaPk(o) {
   </div>
   <button class="pk-elimina" type="button" data-act="pk-elimina">Elimina</button>`;
   return { title: 'Pacco regalo', html: `<div class="pk">${html}</div>`, back: '#pacchi', tab: 'home', nome: o.nome || 'Nuovo ordine',
-    mount: b => { autoSalva(b, () => leggiPk(o.id, b)); const n = b.querySelector('#pkNome'); if (n && !n.value) n.focus(); } };
+    mount: b => {
+      autoSalva(b, () => leggiPk(o.id, b));
+      if (PK.nuovo === o.id) { PK.nuovo = null; const n = b.querySelector('#pkNome'); if (n) n.focus(); }   // il cursore sul nome solo appena creato (1.43.1: prima tornava su a ogni tocco finché il nome era vuoto)
+    } };
 }
 function leggiPk(id, b) {
   const o = pk(id); if (!o) return null;
@@ -6928,7 +6931,7 @@ A['pk-fatto'] = () => { const o = pkCorrente(); vai(o ? '#pacco/' + o.id : '#pac
 A['pk-nuovo'] = async () => {
   const ora = Date.now(), o = { id: uid('pk'), creato: ora, aggiornato: ora, nome: '', telefono: '', fattura: false, tipi: [tipoVuoto(1)], consegna: 'ritiro', giorno: '', fascia: '', indirizzo: '',
     costoConsegna: null, pagamento: { stato: 'da', acconto: null, come: '', il: null }, note: '', stato: 'bozza' };
-  await save('pacchi', o); vai('#pacco/' + o.id);
+  await save('pacchi', o); PK.nuovo = o.id; vai('#pacco/' + o.id);
 };
 A['pk-filtro'] = el => { const f = el.dataset.f; PK.filtro = PK.filtro === f && f !== 'tutti' ? 'tutti' : f; if (current.arg === 'archivio') vai('#pacchi'); else render(); };
 /* le azioni della scheda: prima si salva quello che è stato appena scritto */
