@@ -3,7 +3,7 @@
 (function () {
 'use strict';
 
-const VERSIONE = '1.42.0';
+const VERSIONE = '1.42.1';
 
 /* =========================================================
    Utilità
@@ -3772,13 +3772,15 @@ routes.cruscotto = () => {
   const ent = r2(punti.reduce((t, p) => t + p.val, 0)), conV = punti.filter(p => p.val > 0), media = conV.length ? ent / conV.length : null;
   const varP = pct(ent, confrontoPeriodo(CRU, serie)), titoloP = CRU === 'mese' ? nomeMese(da.slice(0, 7)) : CRU === 'scorso' ? nomeMese(da.slice(0, 7)) : 'ultimi 12 mesi';
   let html = `<div class="gr-periodi" role="group" aria-label="Periodo">${PERIODI_CRU2.map(([k, l]) => `<button type="button" data-act="cru-periodo" data-f="${k}" class="${CRU === k ? 'on' : ''}" aria-pressed="${CRU === k}">${l}</button>`).join('')}</div>`;
-  html += `<section class="gr-hero">
+  const meseStorico = CRU === 'scorso' ? da.slice(0, 7) : todayISO().slice(0, 7);
+  html += `<section class="gr-hero tocca" data-act="cru-storico" data-h="#cassa/${meseStorico}" aria-label="Incassi: tocca per lo Storico di cassa">
     <div class="gr-h-top"><span>Incassi · ${esc(titoloP)}</span><span class="gr-serie" role="group" aria-label="Cosa contare">${[['cassa', 'Cassa'], ['app', 'App']].map(([k, l]) => `<button type="button" data-act="entrate" data-m="${k}" class="${serie === k ? 'on' : ''}" aria-pressed="${serie === k}">${l}</button>`).join('')}</span></div>
     <div class="gr-h-num"><b>${euroG(ent)}</b>${chipVar(varP, '', true)}</div>
     <div class="gr-h-sub">${conV.length ? `${mesi ? (conV.length === 1 ? '1 mese' : conV.length + ' mesi') : (conV.length === 1 ? '1 giorno aperto' : conV.length + ' giorni aperti')} · media ${euroG(media)} ${mesi ? 'al mese' : 'al giorno'}` : 'Nessun incasso in questo periodo'}</div>
     ${varP != null ? `<div class="gr-h-sub2">${varP >= 0 ? '▲' : '▼'} ${Math.abs(varP)}% rispetto ${CRU === 'mese' ? 'al mese scorso fino allo stesso giorno' : CRU === 'scorso' ? 'al mese prima' : 'ai 12 mesi prima'}</div>` : ''}
     ${!app && n.senzaChiusura.length ? `<div class="gr-h-avviso">${n.senzaChiusura.length === 1 ? `Il ${fmtDate(n.senzaChiusura[0])} manca la chiusura` : `In ${n.senzaChiusura.length} giorni manca la chiusura`}: per ${n.senzaChiusura.length === 1 ? 'quel giorno' : 'quei giorni'} conta lo scansionato.</div>` : ''}
     ${ent > 0 ? `<div class="gr-h-grafico">${graficoColonne(punti, { scuro: true, media, etMedia: 'media ' + euroG(media), evidenzia: 'max', W: 330, H: 150 })}</div>` : ''}
+    <a class="gr-h-link" href="#cassa/${meseStorico}">Storico ›</a>
   </section>`;
   // entrate e uscite (con le fatture o i pagamenti)
   if (conFatture() || conPagamenti()) {
@@ -5849,6 +5851,7 @@ A['fa-pag-fatto'] = async el => {
   await save('fatture', { ...fa, pagamenti: [{ modalita: '', scadenza: fa.data, importo: fa.totale, pagata: todayISO() }] });
   render();
 };
+A['cru-storico'] = el => vai(el.dataset.h);   // tutto il riquadro scuro del Cruscotto (dalla 1.42.1)
 A['cru-periodo'] = el => { CRU = VC.periodo = el.dataset.f; render(); };
 A['cassa-nuova'] = el => cassaModal(null, el.dataset.m);
 A['vc-periodo'] = el => { VC.periodo = CRU = el.dataset.f; render(); };
