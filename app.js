@@ -3,7 +3,7 @@
 (function () {
 'use strict';
 
-const VERSIONE = '1.41.0';
+const VERSIONE = '1.42.0';
 
 /* =========================================================
    Utilità
@@ -629,7 +629,7 @@ function pickerModal({ title, intro = '', code = null, onPick, q0 = '', fornitor
   openModal(`${mhead(title)}${intro}
     <input type="search" id="pkQ" placeholder="Cerca per nome, es. mozzarella bufala" autocomplete="off" value="${esc(q0)}">
     <div class="list" id="pkList"></div>
-    <button class="btn block" type="button" id="pkNew">+ Nuovo prodotto${code ? ' con questo codice' : ''}</button>`, b => {
+    <button class="btn block" type="button" id="pkNew">Nuovo</button>`, b => {
     const i = b.querySelector('#pkQ');
     i.addEventListener('input', () => { q = i.value; draw(b); });
     draw(b);
@@ -671,7 +671,7 @@ function nuovoProdottoModal({ code = null, nome = '', fornitoreId = '', onDone }
       <label class="field" data-sacco-campo><span data-sacco-lab>${testoSacco('kg')}</span> <span class="hint" data-sacco-hint>${hintSacco('kg')}</span><input type="text" inputmode="decimal" id="npSacco" autocomplete="off"></label>
     </div>
     ${code ? '' : `<label class="check"><input type="checkbox" id="npCrea"> Non ha il codice a barre: crealo e fai le etichette</label>${sceltaDopoCodice('npDopo', true)}`}
-    <button class="btn primary block" type="button" id="npSave">Crea prodotto</button>`, b => {
+    <button class="btn primary block" type="button" id="npSave">Crea</button>`, b => {
     const cr = b.querySelector('#npCrea'); if (cr) cr.addEventListener('change', () => { b.querySelector('#npDopo').hidden = !cr.checked; });
     b.querySelector('#npNome').focus();
     let catToccata = false;
@@ -1019,59 +1019,179 @@ function fvPrezzoModal(p) {
   });
 }
 /* =========================================================
-   HOME
+   HOME «OGGI» (dalla 1.42.0): un cruscotto del giorno. In cima l'incasso di oggi ora per ora e il confronto con lo
+   stesso giorno della settimana scorsa alla stessa ora; poi «Da fare» (solo se c'è qualcosa), gli ultimi 7 giorni,
+   il mese con il ritmo del mese scorso, il margine, i più venduti e le categorie del mese.
+   Oggi e le ore: vendite scansionate (l'incasso della cassa si sa alla chiusura). Gli altri giorni: come scelto nel
+   Cruscotto (incasso della cassa, o scansionato se manca la chiusura).
    ========================================================= */
 let installPrompt = null;
+const euroG = (x, dec = false) => { const n = dec ? Math.abs(x).toFixed(2) : String(Math.round(Math.abs(x))); const [i, d] = n.split('.'); return (x < 0 ? '−' : '') + i.replace(/\B(?=(\d{3})+(?!\d))/g, '.') + (d ? ',' + d : '') + ' €'; };
+const pct = (a, b) => b > 0 ? Math.round((a / b - 1) * 100) : null;
+const chipVar = (v, testo, scuro = false) => v == null ? '' : `<span class="gr-chip ${v > 0 ? 'su' : v < 0 ? 'giu' : ''} ${scuro ? 'scuro' : ''}">${v > 0 ? '▲' : v < 0 ? '▼' : '='} ${Math.abs(v)}%${testo ? ' ' + testo : ''}</span>`;
+const minutiDi = ts => { const d = new Date(ts); return d.getHours() * 60 + d.getMinutes(); };
+function scansionatoGiorno(d, finoA = null) {
+  let t = 0;
+  for (const v of S.vendite.values()) if (v.data === d && (finoA == null || minutiDi(v.creato) <= finoA)) { const imp = importo(v); if (imp != null) t += imp; }
+  return r2(t);
+}
+/* il valore di un giorno nei grafici: incasso della chiusura se si conta la cassa (e c'è), altrimenti lo scansionato */
+function valoreGiorno(d, serie = entrate()) {
+  const c = S.chiusure.get('c' + d);
+  if (serie === 'cassa' && c && c.incasso != null) return { val: r2(+c.incasso || 0), da: 'cassa' };
+  return { val: scansionatoGiorno(d), da: 'app' };
+}
+function perOra(d) {
+  const ore = new Array(24).fill(0);
+  for (const v of S.vendite.values()) if (v.data === d) { const imp = importo(v); if (imp != null) ore[new Date(v.creato).getHours()] += imp; }
+  return ore.map(r2);
+}
+/* ---- grafici SVG (disegnati qui, senza librerie: l'app funziona anche senza internet) ---- */
+const svgG = (W, H, corpo, et) => `<svg class="gr-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(et)}">${corpo}</svg>`;
+function barraG(x, y0, w, h, r, cls) {
+  if (h <= 0) return '';
+  r = Math.min(r, w / 2, h);
+  return `<path class="${cls}" d="M${x.toFixed(1)},${y0.toFixed(1)} v${(-(h - r)).toFixed(1)} q0,${(-r).toFixed(1)} ${r.toFixed(1)},${(-r).toFixed(1)} h${(w - 2 * r).toFixed(1)} q${r.toFixed(1)},0 ${r.toFixed(1)},${r.toFixed(1)} v${(h - r).toFixed(1)} z"/>`;
+}
+const scala = max => { if (!(max > 0)) return 1; const mag = 10 ** Math.floor(Math.log10(max)); return [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].map(x => x * mag).find(x => x >= max * 1.08); };
+function graficoOre(ore) {
+  const usate = ore.map((v, h) => v > 0 ? h : null).filter(h => h != null);
+  const da = Math.min(8, ...usate), a = Math.max(19, ...usate), n = a - da + 1, W = 330, H = 104, base = 82, slot = W / n, bw = Math.min(18, slot - 6);
+  const mx = Math.max(...ore), best = mx > 0 ? ore.indexOf(mx) : -1, oraNow = new Date().getHours();
+  let g = '';
+  for (let h = da; h <= a; h++) {
+    const v = ore[h], x = (h - da) * slot + (slot - bw) / 2;
+    if (v > 0) {
+      g += barraG(x, base, bw, Math.max(3, v / mx * 66), 5, h === best ? 'gr-b-top' : 'gr-b-ora');
+      if (h === best) g += `<text x="${(x + bw / 2).toFixed(1)}" y="${(base - v / mx * 66 - 6).toFixed(1)}" class="gr-t-top" text-anchor="middle">${Math.round(v)} €</text>`;
+    } else g += `<rect x="${x.toFixed(1)}" y="${base - 2}" width="${bw.toFixed(1)}" height="2" rx="1" class="gr-b-zero"/>`;
+    if (h === oraNow && h !== best) g += `<circle cx="${(x + bw / 2).toFixed(1)}" cy="${base + 7}" r="2.5" class="gr-ora-ora"/>`;
+    if (h % 2 === 0) g += `<text x="${(x + bw / 2).toFixed(1)}" y="${H - 4}" class="gr-t-asse-sc" text-anchor="middle">${h}</text>`;
+  }
+  return svgG(W, H, g, 'Incasso di oggi ora per ora');
+}
+/* colonne: punti [{val, etichetta, oggi, chiuso, nome}]; tema chiaro (carta bianca) o scuro (riquadro verde) */
+function graficoColonne(punti, { scuro = false, media = null, etMedia = null, valori = false, evidenzia = 'oggi', W = 334, H = 168 } = {}) {
+  const n = punti.length, mx = Math.max(0, ...punti.map(p => p.val)), top = scala(mx), base = H - 26, alt = H - 26 - (valori ? 26 : 22), slot = W / n;
+  const bw = Math.max(3, Math.min(30, slot * (n > 12 ? .62 : .64)));
+  const y = v => base - v / top * alt, iBest = evidenzia === 'max' && mx > 0 ? punti.findIndex(p => p.val === mx) : -1;
+  let g = `<line x1="0" x2="${W}" y1="${base}" y2="${base}" class="${scuro ? 'gr-l-base-sc' : 'gr-l-base'}"/>`;
+  punti.forEach((p, i) => {
+    const x = i * slot + (slot - bw) / 2, cx = x + bw / 2, spicca = p.oggi && evidenzia === 'oggi' || i === iBest;
+    if (p.val > 0) {
+      g += barraG(x, base, bw, Math.max(2, p.val / top * alt), n > 12 ? 3 : 8, spicca ? (scuro ? 'gr-b-top' : 'gr-b-oggi') : (scuro ? 'gr-b-ora' : 'gr-b'));
+      if (valori) g += `<text x="${cx.toFixed(1)}" y="${(y(p.val) - 6).toFixed(1)}" class="${spicca ? 'gr-t-oggi' : 'gr-t-val'}" text-anchor="middle">${Math.round(p.val)}</text>`;
+      if (i === iBest) g += `<text x="${Math.min(W - 4, Math.max(4, cx)).toFixed(1)}" y="${(y(p.val) - 6).toFixed(1)}" class="gr-t-top" text-anchor="${cx > W - 50 ? 'end' : cx < 50 ? 'start' : 'middle'}">${esc(p.nome || '')} · ${euroG(p.val)}</text>`;
+    } else if (p.chiuso) g += scuro ? `<circle cx="${cx.toFixed(1)}" cy="${base - 2}" r="1.6" class="gr-b-zero"/>` : `<text x="${cx.toFixed(1)}" y="${base - 6}" class="gr-t-chiuso" text-anchor="middle">chiuso</text>`;
+    if (p.etichetta) g += `<text x="${cx.toFixed(1)}" y="${H - 8}" class="${scuro ? 'gr-t-asse-sc' : p.oggi ? 'gr-t-asse-oggi' : 'gr-t-asse'}" text-anchor="middle">${esc(p.etichetta)}</text>`;
+    if (p.nome) g += `<rect x="${(i * slot).toFixed(1)}" y="0" width="${slot.toFixed(1)}" height="${base}" fill="transparent"><title>${esc(p.nome)}: ${fmtEuro(p.val)}</title></rect>`;
+  });
+  if (media > 0) {
+    const ym = y(media), t = etMedia || 'media ' + Math.round(media), lw = t.length * 6.2 + 16;
+    let xm = punti.findIndex(p => !(p.val > 0)); xm = xm >= 0 ? xm * slot + slot / 2 - lw / 2 : 0; xm = Math.max(0, Math.min(W - lw, xm));
+    g += `<line x1="0" x2="${W}" y1="${ym.toFixed(1)}" y2="${ym.toFixed(1)}" class="${scuro ? 'gr-l-media-sc' : 'gr-l-media'}"/><rect x="${xm.toFixed(1)}" y="${(ym - 10).toFixed(1)}" width="${lw.toFixed(1)}" height="20" rx="10" class="${scuro ? 'gr-pill-sc' : 'gr-pill'}"/><text x="${(xm + lw / 2).toFixed(1)}" y="${(ym + 4).toFixed(1)}" class="${scuro ? 'gr-t-media-sc' : 'gr-t-media'}" text-anchor="middle">${esc(t)}</text>`;
+  }
+  return svgG(W, H, g, 'Andamento');
+}
+function semicerchio(perc, { W = 150, H = 92, r = 60, s = 14 } = {}) {
+  const cx = W / 2, cy = H - 12, p = Math.max(0, Math.min(100, perc || 0)), a = Math.PI * (1 - p / 100);
+  let g = `<path d="M${cx - r},${cy} A${r},${r} 0 0 1 ${cx + r},${cy}" class="gr-arco-fondo" stroke-width="${s}"/>`;
+  if (p > 0) g += `<path d="M${cx - r},${cy} A${r},${r} 0 0 1 ${(cx + r * Math.cos(a)).toFixed(1)},${(cy - r * Math.sin(a)).toFixed(1)}" class="gr-arco" stroke-width="${s}"/>`;
+  g += `<text x="${cx}" y="${cy - 6}" class="gr-t-arco" style="font-size:${Math.round(r * .46)}px" text-anchor="middle">${perc == null ? '–' : fmtNum(perc) + '%'}</text>`;
+  return svgG(W, H, g, perc == null ? 'Margine non calcolabile' : `Margine ${fmtNum(perc)}%`);
+}
+const COL_CAT = ['#2E4A2C', '#5E8A4F', '#9BB58F', '#D98E2B', '#E8C27A', '#D6D8CC'];
+function voci6(lista) {   // le prime 5 categorie e «Altre»
+  const tot = lista.reduce((t, e) => t + e.imp, 0); if (!(tot > 0)) return [];
+  const v = lista.filter(e => e.imp > 0).slice(0, 5).map(e => ({ nome: e.nome, imp: e.imp, q: e.imp / tot * 100, perc: e.perc }));
+  const resto = tot - v.reduce((t, e) => t + e.imp, 0);
+  if (resto > 0.005) v.push({ nome: 'Altre', imp: resto, q: resto / tot * 100, perc: null });
+  return v;
+}
+function ciambella(voci, c1, c2) {
+  const S0 = 136, c = S0 / 2, r = 52, s = 22, circ = 2 * Math.PI * r;
+  let g = `<circle cx="${c}" cy="${c}" r="${r}" class="gr-arco-fondo" stroke-width="${s}"/>`, off = 0;
+  voci.forEach((v, i) => { const l = circ * v.q / 100; g += `<circle cx="${c}" cy="${c}" r="${r}" fill="none" stroke="${COL_CAT[i]}" stroke-width="${s}" stroke-dasharray="${Math.max(0, l - 1.5).toFixed(2)} ${(circ - l + 1.5).toFixed(2)}" stroke-dashoffset="${(-off).toFixed(2)}" transform="rotate(-90 ${c} ${c})"/>`; off += l; });
+  g += `<text x="${c}" y="${c + 2}" class="gr-t-centro" text-anchor="middle">${esc(c1)}</text><text x="${c}" y="${c + 19}" class="gr-t-centro2" text-anchor="middle">${esc(c2)}</text>`;
+  return `<div class="gr-ciambella">${svgG(S0, S0, g, 'Vendite per categoria')}</div>`;
+}
+const legendaCat = voci => `<div class="gr-legenda">${voci.map((v, i) => `<div><i style="background:${COL_CAT[i]}"></i><span>${esc(v.nome)}</span><b>${Math.round(v.q)}%</b></div>`).join('')}</div>`;
+function classifica(voci, tot) {
+  const mx = voci.length ? voci[0][1].imp : 0;
+  return voci.map(([pid, e], i) => {
+    const p = prodotto(pid), nome = p ? p.nome : nomeVendita(e.v), dentro = `<span class="gr-pos ${i ? '' : 'primo'}">${i + 1}</span><span class="gr-cl-tx"><span class="gr-cl-testa"><span>${esc(nome)}</span><b>${fmtEuro(r2(e.imp))}${tot ? ` <small>${Math.round(e.imp / tot * 100)}%</small>` : ''}</b></span><span class="gr-cl-barra"><i style="width:${mx > 0 ? (e.imp / mx * 100).toFixed(1) : 0}%"></i></span></span>`;
+    return p ? `<a class="gr-cl" href="#prodotto/${encodeURIComponent(pid)}">${dentro}</a>` : `<div class="gr-cl">${dentro}</div>`;
+  }).join('');
+}
+/* ---- «Da fare»: un riquadro per ogni cosa da fare, solo se c'è ---- */
+function riquadriDaFare() {
+  const out = [], q = (n, et, sub, c, attr) => out.push(`<${attr.startsWith('href') ? 'a' : 'button type="button"'} class="df ${c}" ${attr}><b>${n}</b><span>${et}</span>${sub ? `<small>${sub}</small>` : ''}</${attr.startsWith('href') ? 'a' : 'button'}>`);
+  const att = lottiAttivi().filter(l => l.scadenza && !l.gestito), scad = att.filter(l => fascia(l) === 'scaduto').length, urg = att.filter(l => ['scaduto', 'rosso', 'arancio'].includes(fascia(l))).length;
+  if (urg) q(urg, urg === 1 ? 'in scadenza' : 'in scadenza', scad ? (scad === 1 ? '1 già scaduto' : scad + ' già scaduti') : 'nei prossimi giorni', scad ? 'rosso' : 'arancio', 'href="#scadenze/urgenti"');
+  const aperti = [...S.ordini.values()].filter(o => o.stato === 'aperto'), righe = aperti.reduce((t, o) => t + o.righe.length, 0);
+  if (righe) q(righe, 'da ordinare', aperti.length === 1 ? '1 fornitore' : aperti.length + ' fornitori', 'arancio', 'href="#ordini"');
+  const ap = tuttiPagamenti().filter(x => !x.pagata), pS = ap.filter(x => x.data < todayISO()), pP = ap.filter(x => x.data >= todayISO() && x.data <= piuGiorni(7));
+  if (pS.length) q(pS.length, pS.length === 1 ? 'pagamento scaduto' : 'pagamenti scaduti', fmtEuro(totale(pS)), 'rosso', 'href="#pagamenti"');
+  if (pP.length) q(pP.length, 'da pagare', 'entro 7 giorni', 'arancio', 'href="#pagamenti"');
+  const daC = conFatture() ? [...S.fatture.values()].filter(f => f.stato !== 'controllata').length : 0;
+  if (daC) q(daC, daC === 1 ? 'fattura' : 'fatture', 'da controllare', '', 'href="#fatture"');
+  const nE = nCoda(); if (nE) q(nE, nE === 1 ? 'etichetta' : 'etichette', 'da stampare', '', 'href="#etichette/coda"');
+  const nC = daControllare().length; if (nC) q(nC, nC === 1 ? 'categoria' : 'categorie', 'da controllare', '', 'href="#controllacategorie"');
+  const gg = giorniBackup();
+  if (gg == null || gg >= 1) q(gg == null ? '!' : gg, gg == null ? 'nessun backup' : gg === 1 ? 'giorno senza backup' : 'giorni senza backup', 'Backup ›', gg == null || gg >= 3 ? 'rosso pieno' : 'arancio', 'data-act="backup"');
+  return out;
+}
 routes.home = () => {
-  const att = lottiAttivi().filter(l => l.scadenza && !l.gestito);
-  const scad = att.filter(l => fascia(l) === 'scaduto').length;
-  const presto = att.filter(l => ['rosso', 'arancio'].includes(fascia(l))).length;
-  const aperti = [...S.ordini.values()].filter(o => o.stato === 'aperto');
-  const righe = aperti.reduce((s, o) => s + o.righe.length, 0);
-  const inviati = ordiniInviati().length;
-  const lb = S.meta.lastBackup;
-  const giorniBk = lb ? daysUntil(lb.slice(0, 10)) * -1 : null;
+  const oggi = todayISO(), ora = minutiDi(Date.now()), d7 = piuGiorni(-7), R = new Date();
   let html = '';
   if (!S.prodotti.size) {
     html += `<div class="card"><h2>Benvenuta! Per iniziare carica il catalogo</h2>
       <p class="muted small">Scegli il file <b>catalogo_iniziale.json</b> (dai listini) salvato su Drive o sul telefono. Si fa una volta sola.</p>
-      <button class="btn primary block" type="button" data-act="import-catalogo">Carica il catalogo</button>
-      <button class="btn ghost block" type="button" data-act="ripristina">Ho già un backup: ripristina</button></div>`;
+      <button class="btn primary block" type="button" data-act="import-catalogo">Carica</button>
+      <button class="btn ghost block" type="button" data-act="ripristina">Ripristina</button></div>`;
   }
-  html += `<div class="stats">
-    <a class="stat ${scad ? 'red' : ''}" href="#scadenze/scaduti"><b>${scad}</b><span>Scaduti</span></a>
-    <a class="stat ${presto ? 'orange' : ''}" href="#scadenze/urgenti"><b>${presto}</b><span>In scadenza a breve</span></a>
-    <a class="stat ${righe ? 'green' : ''}" href="#ordini"><b>${righe}</b><span>Da ordinare${aperti.length ? ` · ${aperti.length} fornitori` : ''}</span></a>
-    <a class="stat" href="#ordini"><b>${inviati}</b><span>Ordini in arrivo</span></a></div>`;
-  html += `<div class="btn-grid">
-    <a class="big-btn accent" href="#carico">Arrivo merce<small>Scansiona e scrivi la scadenza</small></a>
-    <a class="big-btn" href="#scadenze">Scadenze<small>Cosa scade e cosa fare</small></a>
-    <a class="big-btn" href="#ordini">Da ordinare<small>Giro con il lettore e invio</small></a>
-    <a class="big-btn" href="#carico/inventario">Inventario<small>Conta quello che c'è già</small></a></div>`;
-  const rv = venditeDel(todayISO());
-  { const nFV = prodottiFV().length; html += `<a class="card tight" href="#frutta" style="text-decoration:none"><div class="row"><div class="spacer"><b>Frutta e verdura</b><div class="faint small">${nFV ? `${nFV} prodotti · cambia i prezzi, stampa le etichette` : 'Crea il reparto: nome, prezzo al kg e codice a barre'}</div></div><span class="chev">›</span></div></a>`; }
-  if (rv.length) html += `<a class="card tight" href="#banco" style="text-decoration:none"><div class="row"><div class="spacer"><b>Banco di oggi</b><div class="faint small">${totaleQta(rv, v => v.tipo === 'reso' ? -1 : 1)} · ${fmtEuro(rv.reduce((t, v) => t + (importo(v) || 0), 0))}</div></div><span class="chev">›</span></div></a>`;
-  {
-    const fat = [...S.fatture.values()], daC = fat.filter(f => f.stato !== 'controllata').length;
-    const pag = tuttiPagamenti().filter(x => !x.pagata && x.data <= piuGiorni(7)).length;
-    const sub = fat.length || pag ? [fat.length ? (daC ? `${daC} da controllare` : 'tutte controllate') : '', pag ? `${pag} ${pag === 1 ? 'pagamento' : 'pagamenti'} entro 7 giorni` : ''].filter(Boolean).join(' · ') : 'Carica le fatture dei fornitori';
-    if (conFatture()) html += `<a class="card tight" href="#fatture" style="text-decoration:none"><div class="row"><div class="spacer"><b>Fatture e pagamenti</b><div class="faint small ${pag ? 'arancio' : ''}">${sub}</div></div><span class="chev">›</span></div></a>`;
-    else if (conPagamenti()) html += `<a class="card tight" href="#pagamenti" style="text-decoration:none"><div class="row"><div class="spacer"><b>Pagamenti</b><div class="faint small ${pag ? 'arancio' : ''}">${pag ? `${pag} ${pag === 1 ? 'pagamento' : 'pagamenti'} entro 7 giorni` : 'Affitto, bollette e altre spese da pagare'}</div></div><span class="chev">›</span></div></a>`;
-    const n = numeriPeriodo('mese');
-    html += `<a class="card tight" href="#cruscotto" style="text-decoration:none"><div class="row"><div class="spacer"><b>Cruscotto</b><div class="faint small">${n.chiusure.length || n.ricavo ? [entrate() === 'app' ? (n.scansionato ? `Scansionati del mese ${fmtEuro(n.scansionato)}` : '') : n.chiusure.length ? `Incassi del mese ${fmtEuro(n.incassi)}` : '', n.perc != null ? `margine ${fmtNum(n.perc)}%` : ''].filter(Boolean).join(' · ') : 'Incassi, spese, margini, riepilogo per la contabilità'}</div></div><span class="chev">›</span></div></a>`;
-  }
-  const spm = sprechiPeriodo('mese').filter(perso);
-  if (spm.length) html += `<a class="card tight" href="#sprechi" style="text-decoration:none"><div class="row"><div class="spacer"><b>Sprechi di questo mese</b><div class="faint small">${totaleQta(spm)} · ${fmtEuro(spm.reduce((t, r) => t + (valoreSpreco(r) || 0), 0))}</div></div><span class="chev">›</span></div></a>`;
-  { const n = nCoda(); if (n) html += `<a class="card tight" href="#etichette/coda" style="text-decoration:none"><div class="row"><div class="spacer"><b>Etichette da stampare</b><div class="faint small">${testoFogli(n)}${etiCoda().stampate ? ' · stampa da confermare' : ''}</div></div><span class="chev">›</span></div></a>`; }
-  { const n = daControllare().length; if (n) html += `<a class="card tight" href="#controllacategorie" style="text-decoration:none"><div class="row"><div class="spacer"><b>Categorie da controllare</b><div class="faint small">${n} ${n === 1 ? 'prodotto' : 'prodotti'}: l'app propone, tu scegli</div></div><span class="chev">›</span></div></a>`; }
-  html += `<div class="faint" style="text-align:center">Puoi anche scansionare un prodotto in qualsiasi momento per vedere cosa fare.</div>`;
-  const warn = giorniBk == null || giorniBk >= 3;
-  html += `<div class="notice ${warn ? 'red' : 'green'}"><div class="spacer">${giorniBk == null ? '<b>Nessun backup ancora.</b> Fallo ogni giorno a fine lavoro.' : giorniBk === 0 ? 'Backup fatto oggi.' : `Ultimo backup: <b>${giorniBk === 1 ? 'ieri' : giorniBk + ' giorni fa'}</b>.`}</div>
-    <button class="btn small ${warn ? 'primary' : ''}" type="button" data-act="backup">Fai backup</button></div>`;
-  if (installPrompt) html += `<button class="btn block" type="button" data-act="installa">Installa l'app sul telefono</button>`;
-  if (syncAttiva()) html += `<div id="syncStato" class="${classeStato()}" style="text-align:center">${esc(testoStato())}</div>`;
-  html += `<div class="faint small" style="text-align:center">Versione ${VERSIONE}</div>`;
-  return { title: settings().negozio, html, tab: 'home' };
+  // --- oggi ---
+  const rv = venditeDel(oggi), inc = r2(rv.reduce((t, v) => t + (importo(v) || 0), 0)), ore = perOra(oggi), mxOra = Math.max(...ore);
+  const scorsa = scansionatoGiorno(d7, ora), varOggi = rv.length ? pct(inc, scorsa) : null, nomeG = GIORNI_SETT[R.getDay()];
+  const DEI = { domenica: 'delle domeniche', sabato: 'dei sabati' }, deiG = DEI[nomeG] || 'dei ' + nomeG, scorsoG = nomeG + (nomeG === 'domenica' ? ' scorsa' : ' scorso');
+  const stessi = [7, 14, 21, 28].map(k => scansionatoGiorno(piuGiorni(-k))).filter(x => x > 0), mediaG = stessi.length ? stessi.reduce((a, b) => a + b, 0) / stessi.length : null;
+  const tessere = new Set(rv.filter(v => v.spesa).map(v => v.spesa)).size;
+  html += `<section class="gr-hero">
+    <div class="gr-h-top"><span>Oggi · ${nomeG} ${R.getDate()} ${MESI[R.getMonth()]}</span>${rv.length ? '<span class="gr-live"><i></i>in corso</span>' : ''}</div>
+    <div class="gr-h-num"><b>${euroG(inc, true)}</b>${chipVar(varOggi, '', true)}</div>
+    <div class="gr-h-sub">${rv.length ? `${totaleQta(rv, v => v.tipo === 'reso' ? -1 : 1)}${tessere ? ` · ${tessere === 1 ? '1 spesa' : tessere + ' spese'} con la tessera` : ''}` : 'Ancora nessuna vendita scansionata'}</div>
+    ${varOggi != null ? `<div class="gr-h-sub2">${varOggi >= 0 ? '▲' : '▼'} ${Math.abs(varOggi)}% rispetto a ${scorsoG} alla stessa ora (${euroG(scorsa)})</div>` : ''}
+    ${rv.length ? `<div class="gr-h-grafico">${graficoOre(ore)}</div>` : ''}
+    <div class="gr-h-piede"><span><small>Media ${deiG}</small><b>${mediaG == null ? '–' : euroG(mediaG)}</b></span><span><small>Ora più forte</small><b>${mxOra > 0 ? `${ore.indexOf(mxOra)}–${ore.indexOf(mxOra) + 1} · ${euroG(mxOra)}` : '–'}</b></span></div>
+  </section>`;
+  // --- da fare ---
+  const df = riquadriDaFare();
+  html += `<div class="gr-sez">Da fare</div>` + (df.length ? `<div class="df-griglia">${df.join('')}</div>` : '<div class="df-niente">Niente da fare: tutto in ordine.</div>');
+  // --- ultimi 7 giorni ---
+  const serie = entrate(), g7 = [], prec = [];
+  for (let k = 6; k >= 0; k--) { const d = piuGiorni(-k), v = valoreGiorno(d, serie); g7.push({ val: v.val, etichetta: k ? GIORNI_SETT[isoToDate(d).getDay()].slice(0, 3).replace(/^./, c => c.toUpperCase()) : 'Oggi', oggi: !k, chiuso: !v.val, nome: nomeGiorno(d) }); }
+  for (let k = 13; k >= 7; k--) prec.push(valoreGiorno(piuGiorni(-k), serie).val);
+  const tot7 = r2(g7.reduce((t, p) => t + p.val, 0)), aperti7 = g7.filter(p => !p.oggi && p.val > 0), media7 = aperti7.length ? aperti7.reduce((t, p) => t + p.val, 0) / aperti7.length : null;
+  html += `<section class="gr-card"><div class="gr-c-testa"><span><span class="gr-lab">Ultimi 7 giorni</span><b class="gr-c-num">${euroG(tot7)}</b></span>${chipVar(pct(tot7, r2(prec.reduce((a, b) => a + b, 0))), 'sui 7 prima')}</div>
+    ${tot7 > 0 ? graficoColonne(g7, { media: media7, valori: true }) : '<div class="gr-vuoto">Ancora nessuna vendita negli ultimi 7 giorni.</div>'}
+    <div class="gr-nota">${serie === 'cassa' ? 'Incasso della cassa; oggi e i giorni senza chiusura: scansionati.' : 'Vendite scansionate nell\'app.'}</div></section>`;
+  // --- mese e margine ---
+  const [daM] = periodo('mese'), [daS, aS] = periodo('scorso');
+  let totM = 0; for (let d = isoToDate(daM); todayISO(d) <= oggi; d.setDate(d.getDate() + 1)) totM += valoreGiorno(todayISO(d), serie).val;
+  let totS = 0; for (let d = isoToDate(daS); todayISO(d) <= aS; d.setDate(d.getDate() + 1)) totS += valoreGiorno(todayISO(d), serie).val;
+  const giorniM = new Date(R.getFullYear(), R.getMonth() + 1, 0).getDate(), ritmo = R.getDate() / giorniM * 100, quota = totS > 0 ? totM / totS * 100 : null, nM = numeriPeriodo('mese');
+  const meseS = MESI[(R.getMonth() + 11) % 12], meseQ = MESI[R.getMonth()];
+  html += `<div class="gr-due">
+    <section class="gr-card"><span class="gr-lab">${meseQ}</span><b class="gr-c-num">${euroG(totM)}</b><small class="gr-c-sub">in ${R.getDate() === 1 ? '1 giorno' : R.getDate() + ' giorni'}</small>
+      ${quota != null ? `<div class="gr-ritmo"><i style="width:${Math.min(100, quota).toFixed(1)}%"></i><b style="left:${ritmo.toFixed(1)}%"></b></div>
+      <div class="gr-c-sub"><b>${Math.round(quota)}% di ${meseS}</b><br>la tacca è il ritmo di ${meseS}: ${quota >= ritmo ? 'sei avanti' : 'sei indietro'}</div>` : `<div class="gr-c-sub">Il mese scorso non ha numeri da confrontare.</div>`}</section>
+    <a class="gr-card gr-centro" href="#cruscotto"><span class="gr-lab">Margine</span>${semicerchio(nM.perc)}<small class="gr-c-sub">${nM.ricavo > 0 ? `guadagno lordo <b>${euroG(nM.margine)}</b>` : 'nessuna vendita'}</small></a></div>`;
+  // --- più venduti e categorie del mese ---
+  if (nM.piuVenduti.length) html += `<section class="gr-card"><div class="gr-c-testa"><span class="gr-lab">Più venduti · ${meseQ}</span><small class="gr-c-sub">tocca per la scheda</small></div>${classifica(nM.piuVenduti)}</section>`;
+  const vc = voci6(venditeCategorie('mese').lista);
+  if (vc.length) html += `<a class="gr-card" href="#categorie"><span class="gr-lab">Categorie · ${meseQ}</span><div class="gr-cat">${ciambella(vc, euroG(nM.scansionato), meseQ)}${legendaCat(vc)}</div></a>`;
+  html += `<a class="gr-bottone" href="#cruscotto">${svgB('<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>', 22)}Cruscotto</a>`;
+  return { title: settings().negozio, html: `<div class="gr">${html}</div>`, tab: 'home' };
 };
 
 /* =========================================================
@@ -1659,7 +1779,7 @@ function bancoScan(code) {
   });
 }
 function vendiPesoModal(p, origine = 'scansione') { pesoModal(p, { onOk: kg => inCoda(() => vendiPeso(p, kg, { origine })) }); }
-function resoPeso(p) { pesoModal(p, { titolo: 'Reso: quanto riporta?', ok: 'Rimetti in negozio', onOk: kg => inCoda(() => rendi(p, kg)) }); }
+function resoPeso(p) { pesoModal(p, { titolo: 'Reso: quanto riporta?', ok: 'Rimetti', onOk: kg => inCoda(() => rendi(p, kg)) }); }
 function azioneBanco(p) {
   const modo = prendiModo();
   if (modo === 'reso') { if (isSfuso(p)) return resoPeso(p); return inCoda(() => rendi(p)); }
@@ -1686,7 +1806,7 @@ function pesoModal(p, { titolo = null, ok = 'Aggiungi', iniziale = 0, perCucina 
     b.querySelector('#pgVal').textContent = gr.toLocaleString('it-IT');
     b.querySelector('#pgKg').textContent = gr ? `= ${fmtSf(p, gr / 1000)}` : (lt ? 'Scrivi i ml' : 'Scrivi i grammi letti sulla bilancia');
     b.querySelector('#pgEuro').textContent = pr != null && gr ? fmtEuro(centesimi(pr * gr / 1000)) : '';
-    const bo = b.querySelector('#pgOk'); bo.textContent = gr ? `${ok} · ${fmtSf(p, gr / 1000)}` : ok; bo.disabled = !gr;
+    const bo = b.querySelector('#pgOk'); bo.textContent = ok; bo.disabled = !gr;
   };
   const veloci = lt ? [250, 500, 750, 1000] : [100, 250, 500, 1000];
   openModal(`${mhead(titolo || (lt ? 'Quanti ml?' : 'Quanto pesa?'))}
@@ -1725,35 +1845,75 @@ function infoLotti(v) {
   if (ls.length > 1) return `da ${ls.length} ${cc}${sc.length ? `, ${fem ? 'la prima' : 'il primo'} scade ` + fmtDate(sc[0]) : ''}`;
   return sc.length ? `dal${fem ? 'la' : ''} ${c} che scade ${fmtDate(sc[0])}` : `da ${fem ? 'una' : 'un'} ${c} senza scadenza`;
 }
+/* BANCO (dalla 1.42.0): modi con l'icona, una carta per l'ultimo prodotto, sotto sempre Annulla · Cerca · Scrivi,
+   il riquadro «Oggi» e l'elenco «Prima». Con la tessera l'ultimo prodotto sta dentro la spesa (non si ripete sotto). */
+const ICO_MODI = {
+  vendita: '<path d="M5 8h14l-1 12H6zM9 8V6a3 3 0 0 1 6 0v2"/>',
+  reso: '<path d="M9 10L4 15l5 5M4 15h11a5 5 0 0 0 0-10H11"/>',
+  spreco: '<path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/>',
+  cucina: '<path d="M4 11h16v3a6 6 0 0 1-6 6h-4a6 6 0 0 1-6-6zM2 11h2M20 11h2M9 4v3M12 3v4M15 4v3"/>'
+};
+const svgB = (d, n = 20) => `<svg viewBox="0 0 24 24" width="${n}" height="${n}" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+const ICO_CERCA = '<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/>';
+const ICO_TASTI = '<rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 10h1M10 10h1M14 10h1M18 10h.01M7 14h10"/>';
+const ICO_UNDO = '<path d="M9 14L4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>';
+const ICO_SCAN_B = '<path d="M4 8V5h3M17 5h3v3M20 16v3h-3M7 19H4v-3M7 9v6M10 9v6M13 9v6M16 9v6"/>';
+const ICO_TESSERA = '<rect x="3" y="5.5" width="18" height="13" rx="2.5"/><path d="M3 10h18M7 15h4"/>';
+const ICO_AVVISO = '<path d="M12 4l9 16H3zM12 10v4M12 17v.01"/>';
+const ICO_OK = '<path d="M5 12.5l4.5 4.5L19 7.5"/>';
+const FRECCIA_B = '<svg class="bn-freccia" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const modiBanco = () => `<div class="bn-modi" role="group" aria-label="Cosa fa il Banco">${MODI_BANCO.map(([k, l]) => `<button type="button" data-act="banco-modo" data-m="${k}" class="${BANCO.modo === k ? 'on ' + k : ''}" aria-pressed="${BANCO.modo === k}">${svgB(ICO_MODI[k], 18)}<span>${l}</span></button>`).join('')}</div>`;
+function strisciaModo(m) {
+  const t = { reso: '<b>Reso</b>: il prodotto che scansioni torna in negozio. Poi si torna in Vendita.',
+    spreco: '<b>Spreco</b>: il prodotto che scansioni esce dal negozio senza essere venduto. Poi si torna in Vendita.',
+    cucina: '<b>Cucina</b>: quello che prendete per i pasti o per fare pane e dolci. Esce dal magazzino, ma non è venduto né buttato.' }[m];
+  return `<div class="bn-striscia ${m}"><span class="bn-st-ico">${svgB(ICO_MODI[m])}</span><span class="bn-st-tx">${t}</span><button class="bn-pill bianco" type="button" data-act="banco-modo" data-m="vendita">${m === 'cucina' ? 'Fine' : 'Annulla'}</button></div>`;
+}
+const invitoScan = (titolo, sotto, modo = '') => `<section class="bn-invito ${modo}"><span class="bn-in-ico">${svgB(ICO_SCAN_B, 36)}</span><b>${esc(titolo)}</b><span>${esc(sotto)}</span></section>`;
+const azioniBanco = (annulla, attivo) => `<div class="bn-azioni">
+  <button class="bn-az" type="button" data-act="${annulla}" ${attivo ? '' : 'disabled'}>${svgB(ICO_UNDO, 22)}<span>Annulla</span></button>
+  <button class="bn-az" type="button" data-act="banco-senza">${svgB(ICO_CERCA, 22)}<span>Cerca</span></button>
+  <button class="bn-az" type="button" data-act="scrivi-codice">${svgB(ICO_TASTI, 22)}<span>Scrivi</span></button></div>`;
+/* − 1 + per i pezzi: il numero si tocca per scriverlo */
+const qtaBanco = (v, piccolo = false) => `<div class="bn-qta ${piccolo ? 'piccolo' : ''}" role="group" aria-label="Quantità"><button type="button" data-act="banco-qta" data-d="-1" data-id="${esc(v.id)}" aria-label="Togli un pezzo" ${v.qta <= 1 ? 'disabled' : ''}>${svgB('<path d="M5 12h14"/>', 20)}</button><button type="button" class="bn-qta-n" data-act="banco-qta-scrivi" data-id="${esc(v.id)}" aria-label="Scrivi quanti">${fmtNum(v.qta)}</button><button type="button" data-act="banco-qta" data-d="1" data-id="${esc(v.id)}" aria-label="Aggiungi un pezzo">${svgB('<path d="M5 12h14M12 5v14"/>', 20)}</button></div>`;
+const nonRisultava = (v, p) => `<div class="bn-manca"><b>${v.sfuso ? fmtSf(p, v.mancanti) + ' non risultavano' : v.mancanti === 1 ? '1 pezzo non risultava' : fmtNum(v.mancanti) + ' pezzi non risultavano'} in negozio.</b> La vendita è registrata lo stesso: controlla gli arrivi di questo prodotto.</div>`;
 function cartaUltima(v) {
-  const qtaCtl = `<div class="qta" role="group" aria-label="Quantità"><button type="button" data-act="banco-qta" data-d="-1" data-id="${esc(v.id)}" aria-label="Togli un pezzo" ${v.qta <= 1 ? 'disabled' : ''}>−</button><button type="button" class="qta-n" data-act="banco-qta-scrivi" data-id="${esc(v.id)}" aria-label="Scrivi quanti">${fmtNum(v.qta)}</button><button type="button" data-act="banco-qta" data-d="1" data-id="${esc(v.id)}" aria-label="Aggiungi un pezzo">+</button></div>`;
   if (!v.prodottoId) {
-    return `<section class="vcard sconosciuto" aria-label="Codice non riconosciuto">
-      <div class="lab"><span>Codice non riconosciuto</span><time>${fmtOra(v.creato)}</time></div>
-      <div class="nome mono">${esc(v.codice)}</div>
-      <div class="info">Battilo in cassa come sempre. Il codice resta in «Da sistemare»: quando lo colleghi a un prodotto, il magazzino si aggiorna da solo.</div>
-      <div class="bottom"><button class="btn" type="button" data-act="ds-collega" data-c="${esc(v.codice)}">Collega a un prodotto</button>${qtaCtl}</div></section>`;
+    return `<section class="bn-carta sconosciuto" aria-label="Codice non riconosciuto">
+      <div class="bn-ca-lab"><span>Codice non riconosciuto</span><time>${fmtOra(v.creato)}</time></div>
+      <div class="bn-ca-nome mono">${esc(v.codice)}</div>
+      <div class="bn-ca-info">Battilo in cassa come sempre. Il codice resta in «Da sistemare»: quando lo colleghi a un prodotto, il magazzino si aggiorna da solo.</div>
+      <div class="bn-ca-giu"><button class="bn-pill" type="button" data-act="ds-collega" data-c="${esc(v.codice)}">Collega</button>${qtaBanco(v)}</div></section>`;
   }
-  const p = prodotto(v.prodottoId), imp = importo(v), reso = v.tipo === 'reso', sf = !!v.sfuso;
-  const manca = mancaVisibile(v)
-    ? `<div class="notice orange"><span><b>${sf ? fmtSf(p, v.mancanti) + ' non risultavano' : v.mancanti === 1 ? '1 pezzo non risultava' : fmtNum(v.mancanti) + ' pezzi non risultavano'} in negozio.</b> La vendita è registrata lo stesso: controlla gli arrivi di questo prodotto.</span></div>` : '';
-  const lt = sf && inLitri(p);
-  const destra = sf ? `<button class="btn" type="button" data-act="banco-peso" data-id="${esc(v.id)}">${lt ? 'Cambia ml' : 'Cambia peso'}</button>` : qtaCtl;
+  const p = prodotto(v.prodottoId), imp = importo(v), reso = v.tipo === 'reso', sf = !!v.sfuso, lt = sf && inLitri(p);
+  const destra = sf ? `<button class="bn-pill" type="button" data-act="banco-peso" data-id="${esc(v.id)}">Cambia</button>` : qtaBanco(v);
   const sotto = sf ? (v.pesoMancante ? `<small>${lt ? 'Quantità non scritta' : 'Peso non scritto'}</small>` : `<small>${fmtSf(p, v.qta)} × ${fmtEuro(perUnita(p, prezzoRiga(v)))}${alKg(p)}</small>`) : (imp != null && v.qta > 1 ? `<small>${fmtNum(v.qta)} × ${fmtEuro(prezzoRiga(v))}</small>` : '');
-  return `<section class="vcard ${reso ? 'reso' : ''} ${sf ? 'peso' : ''}" aria-label="Ultima registrazione">
-    <div class="lab"><span>${reso ? 'Reso del cliente' : sf ? (lt ? 'Venduto alla spina' : 'Venduto a peso') : 'Venduto'}</span><time>${fmtOra(v.creato)}</time></div>
-    <div class="nome">${esc(nomeVendita(v))}</div>
-    <div class="info">${soloUscite(p) ? 'Solo uscite' : [infoLotti(v), 'in negozio ' + fq(p, giacenza(v.prodottoId))].filter(Boolean).join(' · ')}</div>
-    ${manca}
-    <div class="bottom"><div class="tot">${imp == null ? '<small>Prezzo non impostato</small>' : fmtEuro(imp)}${sotto}</div>${destra}</div></section>`;
+  return `<section class="bn-carta ${reso ? 'reso' : ''} ${sf ? 'peso' : ''}" aria-label="Ultima registrazione">
+    <div class="bn-ca-lab"><span>${reso ? 'Reso del cliente' : sf ? (lt ? 'Venduto alla spina' : 'Venduto a peso') : 'Venduto'}</span><time>${fmtOra(v.creato)}</time></div>
+    <div class="bn-ca-nome">${esc(nomeVendita(v))}</div>
+    <div class="bn-ca-info">${soloUscite(p) ? 'Solo uscite' : [infoLotti(v), 'in negozio ' + fq(p, giacenza(v.prodottoId))].filter(Boolean).join(' · ').replace(/^./, c => c.toUpperCase())}</div>
+    ${mancaVisibile(v) ? nonRisultava(v, p) : ''}
+    <div class="bn-ca-giu"><div class="bn-ca-tot">${imp == null ? '<small>Prezzo non impostato</small>' : fmtEuro(imp)}${sotto}</div>${destra}</div></section>`;
 }
 function rigaVendita(v) {
   const p = prodotto(v.prodottoId), imp = importo(v);
-  const nome = nomeVendita(v);
   const sub = [v.tipo === 'reso' ? 'reso' : '', v.sfuso ? 'sfuso · ' + fmtSf(p, v.qta) : fmtNum(v.qta) + ' pz', mancaVisibile(v) ? 'non risultava in negozio' : ''].filter(Boolean).join(' · ');
-  return `<button class="item vrow" type="button" data-act="vendita-apri" data-id="${esc(v.id)}"><div class="main"><div class="name ${v.prodottoId ? '' : 'mono'}">${esc(nome)}</div><div class="sub">${esc(sub)}${v.prodottoId ? '' : ' <span class="tag warn">da sistemare</span>'}${premioRiga(v)}</div></div>
-    <span class="prezzo">${imp == null ? '–' : fmtEuro(imp)}</span><time>${fmtOra(v.creato)}</time></button>`;
+  return `<button class="bn-riga vrow" type="button" data-act="vendita-apri" data-id="${esc(v.id)}"><span class="bn-tx"><span class="bn-nm ${v.prodottoId ? '' : 'mono'}">${esc(nomeVendita(v))}</span><span class="bn-sb">${esc(sub)}${v.prodottoId ? '' : ' <span class="tag warn">da sistemare</span>'}${premioRiga(v)}</span></span>
+    <span class="bn-pr"><b>${imp == null ? '–' : fmtEuro(imp)}</b><time>${fmtOra(v.creato)}</time></span></button>`;
 }
+/* l'ultimo prodotto della spesa con la tessera, dentro la carta della spesa, con − e + */
+function rigaUltimaSpesa(v) {
+  const p = prodotto(v.prodottoId), imp = importo(v), sf = !!v.sfuso;
+  const info = v.prodottoId ? (soloUscite(p) ? 'solo uscite' : infoLotti(v)) : 'codice da sistemare';
+  const ctl = !v.prodottoId ? `<span class="bn-ul-ctl"><button class="bn-pill" type="button" data-act="ds-collega" data-c="${esc(v.codice)}">Collega</button>${qtaBanco(v, true)}</span>`
+    : sf ? `<button class="bn-pill" type="button" data-act="banco-peso" data-id="${esc(v.id)}">Cambia</button>` : qtaBanco(v, true);
+  return `<div class="bn-ultima"><button class="bn-riga" type="button" data-act="vendita-apri" data-id="${esc(v.id)}"><span class="bn-tx"><span class="bn-nm ${v.prodottoId ? '' : 'mono'}">${esc(nomeVendita(v))}</span><span class="bn-sb">${premioRiga(v).trim()} ${esc([sf ? fmtSf(p, v.qta) : '', info].filter(Boolean).join(' · '))}</span></span>
+    <span class="bn-pr"><b>${imp == null ? '–' : fmtEuro(imp)}</b><time>${fmtOra(v.creato)}</time></span></button>
+    ${mancaVisibile(v) ? nonRisultava(v, p) : ''}
+    <div class="bn-ul-giu"><span class="bn-lab">Ultimo</span>${ctl}</div></div>`;
+}
+const oggiBanco = (etichetta, valore, dettaglio, href, pulsante) => `<div class="bn-oggi"><span><span class="bn-lab">${etichetta}</span><span class="bn-og-n"><b>${valore}</b>${dettaglio ? ` <span>· ${dettaglio}</span>` : ''}</span></span><a class="bn-pill" href="${href}">${pulsante}</a></div>`;
+const avvisoDaSistemare = n => `<button class="bn-avviso" type="button" data-act="ds-apri"><span class="bn-av-ico">${svgB(ICO_AVVISO)}</span><span class="bn-tx"><span class="bn-nm">${n === 1 ? '1 codice da sistemare' : n + ' codici da sistemare'}</span><span class="bn-sb">Venduti ma non collegati a un prodotto</span></span>${FRECCIA_B}</button>`;
 routes.banco = () => {
   if (modoBreve(BANCO.modo) && current.fresh) { BANCO.modo = 'vendita'; clearTimeout(BANCO.timer); }   // tornando al Banco si riparte da Vendita
   if (BANCO.modo === 'cucina' && current.fresh && Date.now() - (BANCO.toccato || 0) > 10 * 60000) BANCO.modo = 'vendita';   // tornando al banco dopo un po' si riparte da Vendita
@@ -1762,25 +1922,26 @@ routes.banco = () => {
   const tot = righe.reduce((t, v) => t + (importo(v) || 0), 0);
   const codiciDS = new Set(daSistemare().map(v => v.codice)).size;
   const vend = BANCO.modo === 'vendita', u = righe[0];
-  let html = `<div class="segmented banco-modi">${MODI_BANCO.map(([k, l]) => `<button type="button" data-act="banco-modo" data-m="${k}" class="${BANCO.modo === k ? 'on ' + k : ''}" aria-pressed="${BANCO.modo === k}">${l}</button>`).join('')}</div>`;
-  if (!vend) html += `<div class="notice ${BANCO.modo === 'reso' ? 'blue' : 'red'}"><span class="spacer">${BANCO.modo === 'reso' ? '<b>Reso:</b> il prodotto che scansioni torna in negozio.' : '<b>Spreco:</b> il prodotto che scansioni esce dal negozio senza essere venduto.'} Dopo si torna in Vendita.</span><button class="btn small" type="button" data-act="banco-modo" data-m="vendita">Annulla</button></div>`;
+  const aperta = vend && S.meta.spesaCliente ? S.meta.spesaCliente.id : null, uInSpesa = !!(aperta && u && u.spesa === aperta);
+  let html = modiBanco();
+  if (!vend) html += strisciaModo(BANCO.modo);
   // l'ultima riga è di una spesa con la tessera già chiusa: la spesa resta intera (dalla 1.35.1)
   const chiusa = vend && u && u.spesa && u.spesa !== (S.meta.spesaCliente || {}).id ? u.spesa : null, inAlto = chiusa && !S.meta.spesaCliente ? chiusa : null;
-  if (vend) html += cartaSpesa();
+  if (vend) html += cartaSpesa(uInSpesa ? u.id : null);
   if (inAlto) html += cartaSpesaChiusa(inAlto, righe.filter(v => v.spesa === inAlto));
-  else if (vend && u && !chiusa) html += cartaUltima(u);
-  else if (!chiusa) html += scanbox(BANCO.modo === 'reso' ? 'Scansiona il prodotto reso' : BANCO.modo === 'spreco' ? 'Scansiona il prodotto da togliere' : 'Scansiona il prodotto venduto',
-    vend ? 'Battilo in cassa come sempre: qui il magazzino scende da solo.' : 'Se non ha codice, cercalo per nome.', 'banco-senza');
-  html += `<div class="btn-grid banco-az" style="grid-template-columns:1fr 1fr"><button class="btn" type="button" data-act="banco-annulla" ${u ? '' : 'disabled'}>${ICO_ANNULLA} Annulla ultima</button><button class="btn soft" type="button" data-act="banco-senza">${ICO_GRIGLIA} Senza codice</button></div>`;
-  if (codiciDS) html += `<button class="notice orange tappable" type="button" data-act="ds-apri"><span class="spacer"><b>${codiciDS === 1 ? '1 codice' : codiciDS + ' codici'} da sistemare</b> · venduti ma non ancora collegati a un prodotto</span><span class="chev">›</span></button>`;
-  html += `<div class="oggi-bar"><span>Oggi <b>${totaleQta(righe, v => v.tipo === 'reso' ? -1 : 1)}</b> · <b>${fmtEuro(tot)}</b></span><a class="btn small" href="#chiusura">Chiusura di oggi</a></div>`;
+  else if (vend && u && !chiusa) { if (!uInSpesa) html += cartaUltima(u); }
+  else if (!chiusa && !aperta) html += invitoScan(BANCO.modo === 'reso' ? 'Scansiona il prodotto reso' : BANCO.modo === 'spreco' ? 'Scansiona il prodotto da togliere' : 'Scansiona il prodotto venduto',
+    vend ? 'Battilo in cassa come sempre: qui il magazzino scende da solo.' : 'Senza codice: tocca «Cerca».', BANCO.modo);
+  html += azioniBanco('banco-annulla', !!u);
+  if (codiciDS) html += avvisoDaSistemare(codiciDS);
+  html += oggiBanco('Oggi', fmtEuro(tot), righe.length ? totaleQta(righe, v => v.tipo === 'reso' ? -1 : 1) : '', '#chiusura', 'Chiusura');
   const resto = vend && !chiusa ? righe.slice(1) : righe, voci = elencoBanco(resto, righe, vend, inAlto);   // le spese con la tessera restano insieme (dalla 1.35.0)
   if (voci.length) {
     const max = BANCO.tutte ? voci.length : 25;
-    html += `<div class="section-title"><h2>${vend ? 'Prima' : 'Oggi'}</h2><span class="count">${voci.length}</span></div><div class="list">${voci.slice(0, max).join('')}</div>`;
-    if (voci.length > max) html += `<button class="btn block" type="button" data-act="banco-tutte">Mostra tutte (${voci.length})</button>`;
+    html += `<div class="bn-sez">${vend ? 'Prima' : 'Oggi'} · ${voci.length}</div><div class="bn-lista">${voci.slice(0, max).join('')}</div>`;
+    if (voci.length > max) html += `<button class="bn-pill largo" type="button" data-act="banco-tutte">Tutte</button>`;
   }
-  return { title: vend ? 'Banco' : BANCO.modo === 'reso' ? 'Banco · Reso' : 'Banco · Spreco', html, back: '#home', tab: 'banco', onScan: bancoScan, mount: () => { if (daCollegarePronti()) inCoda(sistemaEAvvisa); } };
+  return { title: vend ? 'Banco' : BANCO.modo === 'reso' ? 'Banco · Reso' : 'Banco · Spreco', html: `<div class="bn">${html}</div>`, back: '#home', tab: 'banco', onScan: bancoScan, mount: () => { if (daCollegarePronti()) inCoda(sistemaEAvvisa); } };
 };
 /* =========================================================
    CUCINA: merce presa dagli scaffali per i pasti o per fare pane e dolci (dalla 1.15.0)
@@ -1821,13 +1982,13 @@ async function annullaCucina(id) {
   toast(`Tolto dalla cucina: ${qtaUso(r)} di ${nomeUso(r)}, torna in negozio`); render();
 }
 function cucinaPeso(p, rec = null) {
-  pesoModal(p, { titolo: rec ? 'Cucina: quanto avete preso?' : 'Cucina: quanto ne prendi?', ok: rec ? 'Correggi' : 'Per la cucina', iniziale: rec ? rec.qta : 0, perCucina: true,
+  pesoModal(p, { titolo: rec ? 'Cucina: quanto avete preso?' : 'Cucina: quanto ne prendi?', ok: rec ? 'Correggi' : 'Prendi', iniziale: rec ? rec.qta : 0, perCucina: true,
     onOk: kg => inCoda(() => rec ? qtaCucina(rec.id, kg) : usaInCucina(p, kg)) });
 }
 function cucinaPezzi(p) {
   openModal(`${mhead('Quanti per la cucina?')}<div class="faint">${esc(p.nome)} · in negozio ${fq(p, giacenza(p.id))}</div>
     <div class="stepper"><button type="button" data-x="-" aria-label="Meno">−</button><input type="number" inputmode="numeric" id="kQ" value="1" min="1"><button type="button" data-x="+" aria-label="Più">+</button></div>
-    <button class="btn primary block" type="button" data-x="ok">Per la cucina</button>`, b => {
+    <button class="btn primary block" type="button" data-x="ok">Prendi</button>`, b => {
     const i = b.querySelector('#kQ');
     b.querySelector('[data-x="-"]').onclick = () => { i.value = Math.max(1, (+i.value || 1) - 1); };
     b.querySelector('[data-x="+"]').onclick = () => { i.value = (+i.value || 0) + 1; };
@@ -1842,7 +2003,7 @@ function cucinaModal(id) {
     ${p ? (sf ? `<label class="field">${inLitri(p) ? 'Litri <span class="hint">con la virgola: 0,25 = 250 ml</span>' : 'Kg <span class="hint">con la virgola: 0,25 = 250 g</span>'}<input type="text" inputmode="decimal" id="kQ" value="${fmtNum(r.qta)}" autocomplete="off"></label>`
       : `<div class="stepper"><button type="button" data-x="-" aria-label="Meno">−</button><input type="number" inputmode="numeric" id="kQ" value="${r.qta}" min="1"><button type="button" data-x="+" aria-label="Più">+</button></div>`)
       + '<button class="btn primary block" type="button" data-x="ok">Salva</button>' : ''}
-    <button class="btn danger block" type="button" data-x="del">Toglilo: torna in negozio</button>`, b => {
+    <button class="btn danger block" type="button" data-x="del">Togli</button>`, b => {
     const i = b.querySelector('#kQ');
     if (i && !sf) { b.querySelector('[data-x="-"]').onclick = () => { i.value = Math.max(1, (+i.value || 1) - 1); }; b.querySelector('[data-x="+"]').onclick = () => { i.value = (+i.value || 0) + 1; }; }
     const ok = b.querySelector('[data-x=ok]');
@@ -1850,28 +2011,28 @@ function cucinaModal(id) {
     b.querySelector('[data-x=del]').onclick = () => { closeModal(); inCoda(() => annullaCucina(r.id)); };
   });
 }
+/* ---- Cucina (stessa forma del Banco) ---- */
 function cartaCucina(r) {
   const p = prodotto(r.prodottoId), sf = !!r.sfuso, v = valoreCucina(r);
-  const destra = sf ? (p ? `<button class="btn" type="button" data-act="cucina-peso" data-id="${esc(r.id)}">${inLitri(p) ? 'Cambia ml' : 'Cambia peso'}</button>` : '')
-    : `<div class="qta" role="group" aria-label="Quantità"><button type="button" data-act="cucina-qta" data-d="-1" data-id="${esc(r.id)}" aria-label="Togli un pezzo" ${r.qta <= 1 ? 'disabled' : ''}>−</button><b>${fmtNum(r.qta)}</b><button type="button" data-act="cucina-qta" data-d="1" data-id="${esc(r.id)}" aria-label="Aggiungi un pezzo">+</button></div>`;
-  const manca = mancaVisibile(r) ? `<div class="notice orange"><span><b>${sf ? qtaUso(r, r.mancanti) + ' non risultavano' : r.mancanti === 1 ? '1 pezzo non risultava' : fmtNum(r.mancanti) + ' pezzi non risultavano'} in negozio.</b> È registrato lo stesso: controlla gli arrivi di questo prodotto.</span></div>` : '';
-  return `<section class="vcard cucina" aria-label="Ultimo preso per la cucina">
-    <div class="lab"><span>Per la cucina</span><time>${fmtOra(r.creato)}</time></div>
-    <div class="nome">${esc(nomeUso(r))}</div>
-    <div class="info">${[infoLotti(r), p ? 'in negozio ' + fq(p, giacenza(p.id)) : ''].filter(Boolean).join(' · ')}</div>
+  const destra = sf ? (p ? `<button class="bn-pill" type="button" data-act="cucina-peso" data-id="${esc(r.id)}">Cambia</button>` : '')
+    : `<div class="bn-qta" role="group" aria-label="Quantità"><button type="button" data-act="cucina-qta" data-d="-1" data-id="${esc(r.id)}" aria-label="Togli un pezzo" ${r.qta <= 1 ? 'disabled' : ''}>${svgB('<path d="M5 12h14"/>', 20)}</button><b class="bn-qta-n">${fmtNum(r.qta)}</b><button type="button" data-act="cucina-qta" data-d="1" data-id="${esc(r.id)}" aria-label="Aggiungi un pezzo">${svgB('<path d="M5 12h14M12 5v14"/>', 20)}</button></div>`;
+  const manca = mancaVisibile(r) ? `<div class="bn-manca"><b>${sf ? qtaUso(r, r.mancanti) + ' non risultavano' : r.mancanti === 1 ? '1 pezzo non risultava' : fmtNum(r.mancanti) + ' pezzi non risultavano'} in negozio.</b> È registrato lo stesso: controlla gli arrivi di questo prodotto.</div>` : '';
+  return `<section class="bn-carta cucina" aria-label="Ultimo preso per la cucina">
+    <div class="bn-ca-lab"><span>Per la cucina</span><time>${fmtOra(r.creato)}</time></div>
+    <div class="bn-ca-nome">${esc(nomeUso(r))}</div>
+    <div class="bn-ca-info">${[infoLotti(r), p ? 'in negozio ' + fq(p, giacenza(p.id)) : ''].filter(Boolean).join(' · ').replace(/^./, c => c.toUpperCase())}</div>
     ${manca}
-    <div class="bottom"><div class="tot">${sf ? esc(qtaUso(r)) : fmtNum(r.qta) + ' pz'}<small>${v != null ? fmtEuro(r2(v)) + ' al prezzo d\'acquisto' : 'Prezzo d\'acquisto non impostato'}</small></div>${destra}</div></section>`;
+    <div class="bn-ca-giu"><div class="bn-ca-tot">${sf ? esc(qtaUso(r)) : fmtNum(r.qta) + ' pz'}<small>${v != null ? fmtEuro(r2(v)) + ' al prezzo d\'acquisto' : 'Prezzo d\'acquisto non impostato'}</small></div>${destra}</div></section>`;
 }
-const rigaCucina = (r, conData = false) => `<button class="item vrow" type="button" data-act="cucina-mod" data-id="${esc(r.id)}"><div class="main"><div class="name">${esc(nomeUso(r))}</div><div class="sub">${conData ? fmtDate(r.data) : fmtOra(r.creato)} · ${esc(qtaUso(r))}${mancaVisibile(r) ? ' · non risultava in negozio' : ''}</div></div><span class="prezzo">${valoreCucina(r) != null ? fmtEuro(r2(valoreCucina(r))) : ''}</span><span class="chev">›</span></button>`;
+const rigaCucina = (r, conData = false) => `<button class="bn-riga" type="button" data-act="cucina-mod" data-id="${esc(r.id)}"><span class="bn-tx"><span class="bn-nm">${esc(nomeUso(r))}</span><span class="bn-sb">${conData ? fmtDate(r.data) : fmtOra(r.creato)} · ${esc(qtaUso(r))}${mancaVisibile(r) ? ' · non risultava in negozio' : ''}</span></span><span class="bn-pr"><b>${valoreCucina(r) != null ? fmtEuro(r2(valoreCucina(r))) : ''}</b></span>${FRECCIA_B}</button>`;
 function bancoCucina() {
   const oggi = usiCucina(todayISO(), todayISO()), u = oggi[0], val = r2(oggi.reduce((t, r) => t + (valoreCucina(r) || 0), 0));
-  let html = `<div class="segmented banco-modi">${MODI_BANCO.map(([k, l]) => `<button type="button" data-act="banco-modo" data-m="${k}" class="${BANCO.modo === k ? 'on ' + k : ''}" aria-pressed="${BANCO.modo === k}">${l}</button>`).join('')}</div>`;
-  html += `<div class="notice orange"><span class="spacer"><b>Cucina:</b> scansiona quello che prendete per i pasti o per fare pane e dolci. Esce dal magazzino, ma non è venduto né buttato.</span><button class="btn small" type="button" data-act="banco-modo" data-m="vendita">Fine</button></div>`;
-  html += u ? cartaCucina(u) : scanbox('Scansiona quello che prendi per la cucina', 'Se non ha codice, cercalo per nome.', 'banco-senza');
-  html += `<div class="btn-grid banco-az" style="grid-template-columns:1fr 1fr"><button class="btn" type="button" data-act="cucina-annulla" ${u ? '' : 'disabled'}>${ICO_ANNULLA} Annulla ultimo</button><button class="btn soft" type="button" data-act="banco-senza">${ICO_GRIGLIA} Senza codice</button></div>`;
-  html += `<div class="oggi-bar"><span>In cucina oggi <b>${oggi.length ? totaleQta(oggi) : '0 pz'}</b>${val ? ` · <b>${fmtEuro(val)}</b>` : ''}</span><a class="btn small" href="#cucina">Vedi tutto</a></div>`;
-  if (oggi.length > 1) html += `<div class="section-title"><h2>Prima</h2><span class="count">${oggi.length - 1}</span></div><div class="list">${oggi.slice(1).map(r => rigaCucina(r)).join('')}</div>`;
-  return { title: 'Banco · Cucina', html, back: '#home', tab: 'banco', onScan: bancoScan };
+  let html = modiBanco() + strisciaModo('cucina');
+  html += u ? cartaCucina(u) : invitoScan('Scansiona quello che prendi per la cucina', 'Senza codice: tocca «Cerca».', 'cucina');
+  html += azioniBanco('cucina-annulla', !!u);
+  html += oggiBanco('In cucina oggi', oggi.length ? totaleQta(oggi) : '0 pz', val ? fmtEuro(val) : '', '#cucina', 'Tutto');
+  if (oggi.length > 1) html += `<div class="bn-sez">Prima · ${oggi.length - 1}</div><div class="bn-lista">${oggi.slice(1).map(r => rigaCucina(r)).join('')}</div>`;
+  return { title: 'Banco · Cucina', html: `<div class="bn">${html}</div>`, back: '#home', tab: 'banco', onScan: bancoScan };
 }
 routes.cucina = () => {
   const [da, a] = periodo(CRU), list = usiCucina(da, a), val = r2(list.reduce((t, r) => t + (valoreCucina(r) || 0), 0));
@@ -3584,49 +3745,80 @@ function cosaDaFare() {
   if (gg == null || gg >= 3) out.push(['#impostazioni', gg == null ? 'Nessun backup ancora' : `Ultimo backup ${gg} giorni fa`, '', 'red']);
   return out;
 }
+/* CRUSCOTTO (dalla 1.42.0): un riquadro scuro con gli incassi del periodo giorno per giorno (o mese per mese),
+   entrate e uscite a barre, il margine a semicerchio, i più venduti e le categorie a ciambella.
+   «Da fare» sta nella Home; merce, sprechi, cucina e merce ferma nella pagina «Merce». */
+const PERIODI_CRU2 = [['mese', 'Questo mese'], ['scorso', 'Mese scorso'], ['anno', '12 mesi']];
+function confrontoPeriodo(f, serie) {   // lo stesso tratto di tempo prima: mese scorso fino allo stesso giorno, il mese prima, i 12 mesi prima
+  const t = new Date(), y = t.getFullYear(), m = t.getMonth();
+  const [da, a] = f === 'mese' ? [todayISO(new Date(y, m - 1, 1)), todayISO(new Date(y, m - 1, Math.min(t.getDate(), new Date(y, m, 0).getDate())))]
+    : f === 'scorso' ? [todayISO(new Date(y, m - 2, 1)), todayISO(new Date(y, m - 1, 0))] : [todayISO(new Date(y - 2, m, t.getDate() + 1)), todayISO(new Date(y - 1, m, t.getDate()))];
+  let tot = 0; for (let d = isoToDate(da); todayISO(d) <= a; d.setDate(d.getDate() + 1)) tot += valoreGiorno(todayISO(d), serie).val;
+  return r2(tot);
+}
 routes.cruscotto = () => {
-  const n = numeriPeriodo(CRU), m = numeriMerce(), fare = cosaDaFare();
-  const app = entrate() === 'app', ent = app ? n.scansionato : n.incassi, gg = app ? n.giorniVendite : n.chiusure.length;
-  const statEnt = `<a class="stat green" href="${app ? '#categorie' : '#cassa'}"><b class="euro">${fmtEuro(ent)}</b><span>${app ? 'Scansionati nell\'app' : 'Incassi (dalla cassa)'} · ${gg} ${gg === 1 ? 'giorno' : 'giorni'}</span></a>`;
-  const diff = r2(ent - n.acquisti - n.altreSpese);
-  let html = `<div class="chips">${PERIODI_CRU.map(([k, l]) => `<button class="chip ${CRU === k ? 'on' : ''}" type="button" data-act="cru-periodo" data-f="${k}">${l}</button>`).join('')}</div>`;
-  html += `<div class="section-title"><h2>Da fare</h2></div>` + (fare.length
-    ? `<div class="list dafare">${fare.map(([h, t, v, c]) => `<a class="item" href="${h}"><span class="dot ${c}" aria-hidden="true"></span><div class="main"><div class="name">${t}</div></div>${v ? `<span class="prezzo">${v}</span>` : ''}<span class="chev">›</span></a>`).join('')}</div>`
-    : '<div class="notice green"><span>Niente di urgente. Tutto in ordine.</span></div>');
-  html += `<div class="section-title"><h2>Entrate e uscite</h2><span class="count">${fmtDate(n.da)} – ${fmtDate(n.a)}</span></div>
-    ${sceltaEntrate()}
-    ${conFatture() ? `<div class="stats cru">
-      ${statEnt}
-      <a class="stat" href="#fatture"><b class="euro">${fmtEuro(n.acquisti)}</b><span>Fatture dei fornitori · ${n.fatture.length}</span></a>
-      <a class="stat" href="#pagamenti"><b class="euro">${fmtEuro(n.altreSpese)}</b><span>Altre spese · ${n.spese.length}</span></a>
-      <div class="stat ${diff < 0 ? 'red' : ''}"><b class="euro">${fmtEuro(diff)}</b><span>${app ? 'Scansionati' : 'Incassi'} meno uscite</span></div></div>
-    <div class="faint small">Un'idea, non il bilancio: la merce comprata in questo periodo si vende anche dopo. Fatture e spese con IVA.</div>` : `<div class="stats" style="grid-template-columns:1fr 1fr">
-      ${statEnt}
-      ${conPagamenti() ? `<a class="stat" href="#pagamenti"><b class="euro">${fmtEuro(n.altreSpese)}</b><span>Spese · ${n.spese.length}</span></a>` : `<div class="stat"><b class="euro">${gg ? fmtEuro(r2(ent / gg)) : '–'}</b><span>Media al giorno</span></div>`}</div>
-    ${conPagamenti() ? '<div class="faint small">Le spese sono quelle scritte in Pagamenti, con scadenza nel periodo.</div>' : ''}`}`;
-  if (!app && n.senzaChiusura.length) html += `<div class="notice"><span>${n.senzaChiusura.length === 1 ? `Il ${fmtDate(n.senzaChiusura[0])} ci sono vendite ma manca la chiusura` : `In ${n.senzaChiusura.length} giorni ci sono vendite ma manca la chiusura`}: l'incasso di ${n.senzaChiusura.length === 1 ? 'quel giorno' : 'quei giorni'} non è contato.</span></div>`;
-  html += `<div class="card"><h3 style="margin:0">Margine sulle vendite scansionate</h3>
-      ${n.ricavo > 0 ? `<div class="margine"><div><b>${fmtEuro(n.margine)}</b><span>guadagno lordo</span></div><div><b>${n.perc != null ? fmtNum(n.perc) + '%' : '–'}</b><span>del venduto senza IVA</span></div></div>
-      <div class="barra-m" aria-hidden="true"><i style="width:${Math.max(0, Math.min(100, n.perc || 0))}%"></i></div>
-      <dl class="kv"><dt>Venduto (con IVA)</dt><dd>${fmtEuro(n.scansionato)}</dd><dt>Venduto senza IVA</dt><dd>${fmtEuro(n.ricavo)}</dd><dt>Costo della merce venduta</dt><dd>${fmtEuro(n.costo)}</dd></dl>` : '<p class="muted small" style="margin:0">Nessuna vendita scansionata in questo periodo.</p>'}
-      ${n.senzaCosto ? `<div class="faint small">${n.senzaCosto === 1 ? '1 prodotto venduto non ha' : n.senzaCosto + ' prodotti venduti non hanno'} prezzo d'acquisto o IVA: non ${n.senzaCosto === 1 ? 'è contato' : 'sono contati'} nel margine.</div>` : ''}
-      <div class="faint small">Con il ricarico del 50% il margine è circa il 33%; con il 40%, circa il 29%. Contano le vendite scansionate al Banco.</div></div>`;
-  if (n.piuVenduti.length) html += `<div class="section-title"><h2>Più venduti</h2></div><div class="list venduti">${n.piuVenduti.map(([pid, e]) => {
-    const p = prodotto(pid), dentro = `<div class="main"><div class="name">${esc(nomeVendita(e.v))}</div><div class="sub">${p ? fq(p, r3(e.qta)) : `${e.v.sfuso ? fmtKg(r3(e.qta)) : fmtNum(r3(e.qta)) + ' pz'} · non è più nel catalogo`}</div></div><span class="prezzo">${fmtEuro(r2(e.imp))}</span>`;
-    return p ? `<a class="item" href="#prodotto/${encodeURIComponent(pid)}">${dentro}</a>` : `<div class="item">${dentro}</div>`;
-  }).join('')}</div>`;
-  const vc = venditeCategorie(CRU);
-  if (vc.lista.some(e => e.imp > 0)) html += `<div class="section-title"><h2>Per categoria</h2></div>${barreHTML(vc.lista.filter(e => e.imp > 0).slice(0, 5).map(e => ({ nome: e.nome, valore: e.imp, href: '#categoria/' + encodeURIComponent(e.nome), sotto: Math.round(e.quota) + '% del venduto' + (e.perc != null ? ' · margine ' + fmtNum(e.perc) + '%' : '') })), vc.lista[0].imp)}`;
-  html += `<a class="btn block" href="#categorie">Vendite per categoria e grafici</a>`;
-  html += `<div class="section-title"><h2>Merce</h2></div><div class="stats" style="grid-template-columns:1fr 1fr">
+  const n = numeriPeriodo(CRU), serie = entrate(), app = serie === 'app', mesi = CRU === 'anno';
+  const [da, a] = periodo(CRU), punti = [], perMese = new Map();
+  for (let d = isoToDate(da); todayISO(d) <= a; d.setDate(d.getDate() + 1)) {
+    const iso = todayISO(d), v = valoreGiorno(iso, serie).val;
+    if (mesi) perMese.set(iso.slice(0, 7), (perMese.get(iso.slice(0, 7)) || 0) + v);
+    else punti.push({ val: v, etichetta: [1, 8, 15, 22, 29].includes(d.getDate()) ? String(d.getDate()) : '', chiuso: !v, nome: `${GIORNI_SETT[d.getDay()].slice(0, 3)} ${d.getDate()}`, oggi: iso === todayISO() });
+  }
+  if (mesi) {   // 12 colonne, una per mese, fino a questo (come nella pagina dei grafici)
+    const t = new Date();
+    for (let i = 11; i >= 0; i--) { const x = new Date(t.getFullYear(), t.getMonth() - i, 1), k = `${x.getFullYear()}-${pad(x.getMonth() + 1)}`, v = perMese.get(k) || 0;
+      punti.push({ val: r2(v), etichetta: MESI[x.getMonth()].slice(0, 1).toUpperCase(), chiuso: !v, nome: MESI[x.getMonth()].slice(0, 3) + ' ' + String(x.getFullYear()).slice(2), oggi: i === 0 }); }
+  }
+  const ent = r2(punti.reduce((t, p) => t + p.val, 0)), conV = punti.filter(p => p.val > 0), media = conV.length ? ent / conV.length : null;
+  const varP = pct(ent, confrontoPeriodo(CRU, serie)), titoloP = CRU === 'mese' ? nomeMese(da.slice(0, 7)) : CRU === 'scorso' ? nomeMese(da.slice(0, 7)) : 'ultimi 12 mesi';
+  let html = `<div class="gr-periodi" role="group" aria-label="Periodo">${PERIODI_CRU2.map(([k, l]) => `<button type="button" data-act="cru-periodo" data-f="${k}" class="${CRU === k ? 'on' : ''}" aria-pressed="${CRU === k}">${l}</button>`).join('')}</div>`;
+  html += `<section class="gr-hero">
+    <div class="gr-h-top"><span>Incassi · ${esc(titoloP)}</span><span class="gr-serie" role="group" aria-label="Cosa contare">${[['cassa', 'Cassa'], ['app', 'App']].map(([k, l]) => `<button type="button" data-act="entrate" data-m="${k}" class="${serie === k ? 'on' : ''}" aria-pressed="${serie === k}">${l}</button>`).join('')}</span></div>
+    <div class="gr-h-num"><b>${euroG(ent)}</b>${chipVar(varP, '', true)}</div>
+    <div class="gr-h-sub">${conV.length ? `${mesi ? (conV.length === 1 ? '1 mese' : conV.length + ' mesi') : (conV.length === 1 ? '1 giorno aperto' : conV.length + ' giorni aperti')} · media ${euroG(media)} ${mesi ? 'al mese' : 'al giorno'}` : 'Nessun incasso in questo periodo'}</div>
+    ${varP != null ? `<div class="gr-h-sub2">${varP >= 0 ? '▲' : '▼'} ${Math.abs(varP)}% rispetto ${CRU === 'mese' ? 'al mese scorso fino allo stesso giorno' : CRU === 'scorso' ? 'al mese prima' : 'ai 12 mesi prima'}</div>` : ''}
+    ${!app && n.senzaChiusura.length ? `<div class="gr-h-avviso">${n.senzaChiusura.length === 1 ? `Il ${fmtDate(n.senzaChiusura[0])} manca la chiusura` : `In ${n.senzaChiusura.length} giorni manca la chiusura`}: per ${n.senzaChiusura.length === 1 ? 'quel giorno' : 'quei giorni'} conta lo scansionato.</div>` : ''}
+    ${ent > 0 ? `<div class="gr-h-grafico">${graficoColonne(punti, { scuro: true, media, etMedia: 'media ' + euroG(media), evidenzia: 'max', W: 330, H: 150 })}</div>` : ''}
+  </section>`;
+  // entrate e uscite (con le fatture o i pagamenti)
+  if (conFatture() || conPagamenti()) {
+    const usc = r2(n.acquisti + n.altreSpese), diff = r2(ent - usc), mx = Math.max(ent, usc, 1), w = v => (v / mx * 100).toFixed(1);
+    html += `<section class="gr-card"><div class="gr-c-testa"><span><span class="gr-lab">Entrate e uscite</span><b class="gr-c-num ${diff < 0 ? 'neg' : 'pos'}">${diff >= 0 ? '+' : ''}${euroG(diff)}</b></span><small class="gr-c-sub">entrate meno uscite</small></div>
+      <div class="gr-eu"><div class="gr-eu-r"><span>Entrate</span><b>${euroG(ent)}</b></div><div class="gr-eu-b"><i class="ent" style="width:${w(ent)}%"></i></div>
+      <div class="gr-eu-r"><span>Uscite: ${conFatture() ? `<a href="#fatture">fatture <b class="amb">${euroG(n.acquisti)}</b></a> · ` : ''}<a href="#pagamenti">${conFatture() ? 'altre spese' : 'spese'} <b>${euroG(n.altreSpese)}</b></a></span></div>
+      <div class="gr-eu-b">${n.acquisti ? `<i class="fat" style="width:${w(n.acquisti)}%"></i>` : ''}${n.altreSpese ? `<i class="spe" style="width:${w(n.altreSpese)}%"></i>` : ''}</div></div>
+      <div class="gr-nota">Un'idea, non il bilancio: la merce comprata in questo periodo si vende anche dopo. Fatture e spese con IVA.</div></section>`;
+  }
+  // margine
+  html += `<section class="gr-card"><span class="gr-lab">Margine sulle vendite scansionate</span>
+    ${n.ricavo > 0 ? `<div class="gr-centro">${semicerchio(n.perc, { W: 200, H: 112, r: 80, s: 18 })}</div>
+    <div class="gr-tre"><span><b class="verde">${euroG(n.margine)}</b><small>guadagno lordo</small></span><span><b>${euroG(n.ricavo)}</b><small>venduto senza IVA</small></span><span><b>${euroG(n.costo)}</b><small>costo della merce</small></span></div>` : '<div class="gr-vuoto">Nessuna vendita scansionata in questo periodo.</div>'}
+    ${n.senzaCosto ? `<a class="gr-attenzione" href="#categorie">${n.senzaCosto === 1 ? '1 prodotto venduto non ha' : n.senzaCosto + ' prodotti venduti non hanno'} prezzo d'acquisto o IVA: fuori dal margine ›</a>` : ''}
+    <div class="gr-nota">Con il ricarico del 50% il margine è circa il 33%; con il 40%, circa il 29%.</div></section>`;
+  if (n.piuVenduti.length) html += `<section class="gr-card"><span class="gr-lab">Più venduti · ${esc(titoloP)}</span>${classifica(n.piuVenduti, n.scansionato)}</section>`;
+  const vc = voci6(venditeCategorie(CRU).lista);
+  if (vc.length) {
+    const marg = vc.filter(v => v.perc != null).map(v => `${v.nome.toLowerCase()} ${fmtNum(v.perc)}%`).join(' · ');
+    html += `<a class="gr-card" href="#categorie"><span class="gr-lab">Categorie · ${esc(titoloP)}</span><div class="gr-cat">${ciambella(vc, euroG(n.scansionato), mesi ? '12 mesi' : titoloP.split(' ')[0].toLowerCase())}${legendaCat(vc)}</div>
+      ${marg ? `<div class="gr-nota">Margine: ${esc(marg)}</div>` : ''}<div class="gr-nota">Tocca per tutte le categorie e i grafici.</div></a>`;
+  }
+  html += `<div class="gr-bottoni"><a class="gr-bottone scuro" href="#riepilogo">Riepilogo</a><a class="gr-bottone" href="#merce">Merce</a></div>`;
+  return { title: 'Cruscotto', html: `<div class="gr">${html}</div>`, back: '#home', tab: 'home' };
+};
+/* MERCE (dalla 1.42.0; prima in fondo al Cruscotto): valore in negozio, buttati, cucina, merce ferma */
+routes.merce = () => {
+  const n = numeriPeriodo(CRU), m = numeriMerce(), titoloP = (PERIODI_CRU2.find(x => x[0] === CRU) || [, ''])[1].toLowerCase();
+  let html = `<div class="gr-periodi" role="group" aria-label="Periodo">${PERIODI_CRU2.map(([k, l]) => `<button type="button" data-act="cru-periodo" data-f="${k}" class="${CRU === k ? 'on' : ''}" aria-pressed="${CRU === k}">${l}</button>`).join('')}</div>`;
+  html += `<div class="stats" style="grid-template-columns:1fr 1fr">
       <div class="stat"><b class="euro">${fmtEuro(m.valore)}</b><span>In negozio, al prezzo d'acquisto</span></div>
-      <a class="stat ${n.sprechi ? 'red' : ''}" href="#sprechi"><b class="euro">${fmtEuro(n.sprechi)}</b><span>Buttati nel periodo · ${n.nSprechi}</span></a>
+      <a class="stat ${n.sprechi ? 'red' : ''}" href="#sprechi"><b class="euro">${fmtEuro(n.sprechi)}</b><span>Buttati · ${n.nSprechi} · ${esc(titoloP)}</span></a>
       <a class="stat" href="#cucina" style="grid-column:1/-1"><b class="euro">${fmtEuro(n.valCucina)}</b><span>Usata in cucina (pasti, pane e dolci) · ${n.cucina.length} ${n.cucina.length === 1 ? 'volta' : 'volte'}</span></a></div>`;
+  if (m.senzaPrezzo) html += `<div class="faint small">${m.senzaPrezzo === 1 ? '1 confezione non ha' : m.senzaPrezzo + ' confezioni non hanno'} prezzo d'acquisto: non ${m.senzaPrezzo === 1 ? 'è contata' : 'sono contate'} nel valore.</div>`;
   if (m.fermi.length) html += `<div class="section-title"><h2>Ferma da più di 60 giorni</h2><span class="count">${m.fermi.length} · ${fmtEuro(m.valoreFermi)}</span></div>
-    <div class="list fermi">${m.fermi.slice(0, 6).map(x => `<a class="item" href="#prodotto/${encodeURIComponent(x.p.id)}"><div class="main"><div class="name">${esc(x.p.nome)}</div><div class="sub">${fq(x.p, r3(x.q))} · ${x.ultima ? 'ultima uscita ' + fmtDate(x.ultima) : 'mai venduto nell\'app'}</div></div><span class="prezzo">${x.val ? fmtEuro(r2(x.val)) : ''}</span></a>`).join('')}</div>
+    <div class="list fermi">${m.fermi.slice(0, 30).map(x => `<a class="item" href="#prodotto/${encodeURIComponent(x.p.id)}"><div class="main"><div class="name">${esc(x.p.nome)}</div><div class="sub">${fq(x.p, r3(x.q))} · ${x.ultima ? 'ultima uscita ' + fmtDate(x.ultima) : 'mai venduto nell\'app'}</div></div><span class="prezzo">${x.val ? fmtEuro(r2(x.val)) : ''}</span></a>`).join('')}</div>
     <div class="faint small">Da valutare: metterli in vista, in sconto, o non riordinarli.</div>`;
-  html += `<a class="btn primary block" href="#riepilogo">Riepilogo del mese per la contabilità</a>`;
-  return { title: 'Cruscotto', html, back: '#home', tab: 'home' };
+  else html += '<div class="notice green"><span>Niente fermo da più di 60 giorni.</span></div>';
+  return { title: 'Merce', html, back: '#cruscotto', tab: 'home' };
 };
 
 /* =========================================================
@@ -5155,23 +5347,25 @@ async function scriviSpesaCliente({ codice, spesa }) {
   }
   await segnaSchedaCambiata(codice);
 }
-/* la spesa aperta, in cima al Banco, con le sue righe */
-function cartaSpesa() {
+/* la spesa aperta, in cima al Banco, con le sue righe; l'ultimo prodotto con − e + (dalla 1.42.0) */
+function cartaSpesa(ultimoId = null) {
   const s = S.meta.spesaCliente; if (!s) return '';
   const vs = venditeSpesa(s.id), c = Punti.puntiSpesa({ data: s.data, quando: inizioSpesa(vs), righe: vs.map(rigaPunti), buonoUsato: s.buono }), R = Punti.REGOLE;
   const sch = s.scheda, buoni = sch ? sch.buoni : [];
   const info = s.stato === 'carico' ? 'Leggo la scheda del cliente…' : s.stato === 'scollegato' ? 'Dispositivo non collegato: i punti partono quando lo colleghi'
     : s.stato === 'errore' ? 'Scheda non letta (internet?): i punti si scrivono lo stesso' : sch.nuova ? 'Tessera nuova: la scheda si crea con questa spesa'
-    : `Nel barattolo ${sch.nelBarattolo} punti${buoni.length ? ` · ${buoni.length === 1 ? `ha un buono da ${euroTondi(buoni[0].valoreCent || R.valoreBuonoCent)}` : `ha ${buoni.length} buoni`}` : ''}`;
-  const righe = [...vs].reverse().map(v => rigaVendita(v)).join('');
-  return `<section class="card spesa-cliente" aria-label="Spesa del cliente">
-    <div class="sc-top"><div><div class="sc-lab">Spesa con la tessera</div><div class="sc-cod">${esc(leggibileTessera(s.codice))}</div></div><div class="sc-punti"><b>${c.punti}</b><span>punti</span></div></div>
-    <div class="faint small">${vs.length === 1 ? '1 riga' : vs.length + ' righe'} · ${fmtEuro(c.totaleCent / 100)}</div>
-    <div class="faint small">${esc(info)}</div>
-    ${righe ? `<div class="list sc-righe">${righe}</div>` : '<div class="faint small">Scansiona i prodotti del cliente.</div>'}
-    ${s.buono ? `<div class="notice green"><span class="spacer"><b>Buono da ${euroTondi(((buoni.find(b => b.id === s.buono) || {}).valoreCent) || R.valoreBuonoCent)} usato:</b> batti lo sconto in cassa. In questa spesa si tolgono ${R.puntiTolti} punti.</span><button class="btn small" type="button" data-act="spesa-buono-togli">Togli</button></div>`
-      : buoni.length ? (c.totaleCent >= R.spesaMinimaBuonoCent ? `<button class="btn block" type="button" data-act="spesa-buono">Usa il buono da ${euroTondi(buoni[0].valoreCent || R.valoreBuonoCent)}</button>` : `<div class="faint small">Il buono si usa da ${euroTondi(R.spesaMinimaBuonoCent)} di spesa.</div>`) : ''}
-    <button class="btn primary block" type="button" data-act="spesa-fine">Fine spesa</button></section>`;
+    : `Nel barattolo ${sch.nelBarattolo} punti`;
+  const valB = b => euroTondi((b && b.valoreCent) || R.valoreBuonoCent);
+  const buono = s.buono ? `<div class="bn-buono usato"><span><b>Buono da ${valB(buoni.find(b => b.id === s.buono))} usato</b>: batti lo sconto in cassa. In questa spesa si tolgono ${R.puntiTolti} punti.</span><button class="bn-pill" type="button" data-act="spesa-buono-togli">Togli</button></div>`
+    : buoni.length ? (c.totaleCent >= R.spesaMinimaBuonoCent ? `<div class="bn-buono"><span><b>Buono da ${valB(buoni[0])}</b> da usare: la spesa supera ${euroTondi(R.spesaMinimaBuonoCent)}${buoni.length > 1 ? ` (ne ha ${buoni.length})` : ''}</span><button class="bn-pill scuro" type="button" data-act="spesa-buono">Buono</button></div>`
+      : `<div class="bn-sp-nota">Ha un buono da ${valB(buoni[0])}: si usa da ${euroTondi(R.spesaMinimaBuonoCent)} di spesa.</div>`) : '';
+  const righe = [...vs].reverse().map(v => v.id === ultimoId ? rigaUltimaSpesa(v) : rigaVendita(v)).join('');
+  return `<section class="bn-spesa" aria-label="Spesa del cliente">
+    <div class="bn-sp-testa"><span class="bn-sp-ico">${svgB(ICO_TESSERA, 22)}</span><span class="bn-tx"><span class="bn-lab">Spesa con la tessera</span><span class="bn-sp-cod">${esc(leggibileTessera(s.codice))}</span></span><span class="bn-sp-punti"><b>${c.punti}</b><span>punti</span></span></div>
+    <div class="bn-sp-info"><b>${vs.length === 1 ? '1 riga' : vs.length + ' righe'} · ${fmtEuro(c.totaleCent / 100)}</b> <span>${esc(info)}</span></div>
+    ${buono}
+    ${righe ? `<div class="bn-sp-righe">${righe}</div>` : '<div class="bn-sp-vuota">Scansiona i prodotti del cliente.</div>'}
+    <div class="bn-sp-fine"><button class="bn-chiudi" type="button" data-act="spesa-fine">${svgB(ICO_OK, 22)}Chiudi</button><div class="bn-sp-nota">Si chiude da sola con un'altra tessera o dopo 5 minuti senza scansioni.</div></div></section>`;
 }
 /* una spesa chiusa, nell'elenco del Banco: un blocco solo che si apre */
 function datiSpesaChiusa(vs) {
@@ -5184,11 +5378,11 @@ function datiSpesaChiusa(vs) {
 /* la spesa appena chiusa, in alto al Banco finché non si scansiona il prodotto dopo (dalla 1.35.1) */
 function cartaSpesaChiusa(id, vs) {
   const { ord, valide, buono, cod, c, tot } = datiSpesaChiusa(vs);
-  return `<section class="card spesa-cliente chiusa" aria-label="Spesa chiusa">
-    <div class="sc-top"><div><div class="sc-lab">Spesa chiusa · tessera</div><div class="sc-cod">${cod ? esc(leggibileTessera(cod)) : '–'}</div></div><div class="sc-punti"><b>${c.punti}</b><span>punti</span></div></div>
-    <div class="faint small">${valide.length === 1 ? '1 riga' : valide.length + ' righe'} · ${fmtEuro(tot)}${buono ? ' · buono usato' : ''}</div>
-    <div class="list sc-righe">${ord.map(v => rigaVendita(v)).join('')}</div>
-    <div class="faint small">Per correggere tocca una riga: i punti del cliente si rimandano da soli. Al prodotto dopo, la spesa passa in «Prima».</div></section>`;
+  return `<section class="bn-spesa chiusa" aria-label="Spesa chiusa">
+    <div class="bn-sp-testa"><span class="bn-sp-ico">${svgB(ICO_OK, 22)}</span><span class="bn-tx"><span class="bn-lab">Spesa chiusa · tessera</span><span class="bn-sp-cod">${cod ? esc(leggibileTessera(cod)) : '–'}</span></span><span class="bn-sp-punti"><b>${c.punti}</b><span>punti</span></span></div>
+    <div class="bn-sp-info"><b>${valide.length === 1 ? '1 riga' : valide.length + ' righe'} · ${fmtEuro(tot)}</b>${buono ? ' <span>buono usato</span>' : ''}</div>
+    <div class="bn-sp-righe">${ord.map(v => rigaVendita(v)).join('')}</div>
+    <div class="bn-sp-nota">Per correggere tocca una riga: i punti del cliente si rimandano da soli. Al prodotto dopo, la spesa passa in «Prima».</div></section>`;
 }
 function bloccoSpesa(id, vs, dentroTessera = false) {
   const { ord, valide, buono, cod, c, tot, inizio } = datiSpesaChiusa(vs);
@@ -6352,9 +6546,9 @@ A['vendita-apri'] = el => {
     <div><b>${esc(nomeVendita(v))}</b><div class="faint">${fmtDate(v.data)} alle ${fmtOra(v.creato)} · ${v.sfuso ? fmtKg(v.qta) : fmtNum(v.qta) + ' pz'}${imp != null ? ' · ' + fmtEuro(imp) : ''}</div></div>
     ${v.prodottoId ? `<div class="faint small">${esc(infoLotti(v) || 'Nessuna confezione toccata')}${mancaVisibile(v) ? ` · ${fq(p, v.mancanti)} non risultavano in negozio` : ''}</div>` : '<div class="notice orange"><span>Codice da sistemare: collegalo a un prodotto e il magazzino si aggiorna.</span></div>'}
     <div class="stack">
-      ${v.prodottoId ? '' : `<button class="btn primary block" type="button" data-act="ds-collega" data-c="${esc(v.codice)}">Collega a un prodotto</button>`}
-      ${p ? `<a class="btn block" href="#prodotto/${encodeURIComponent(p.id)}" data-act="close-modal-link">Apri la scheda del prodotto</a>` : ''}
-      <button class="btn danger block" type="button" data-act="banco-annulla-riga" data-id="${esc(v.id)}">Annulla questa ${v.tipo === 'reso' ? 'riga' : 'vendita'}</button>
+      ${v.prodottoId ? '' : `<button class="btn primary block" type="button" data-act="ds-collega" data-c="${esc(v.codice)}">Collega</button>`}
+      ${p ? `<a class="btn block" href="#prodotto/${encodeURIComponent(p.id)}" data-act="close-modal-link">Scheda</a>` : ''}
+      <button class="btn danger block" type="button" data-act="banco-annulla-riga" data-id="${esc(v.id)}">Annulla</button>
     </div>`);
 };
 A['ds-apri'] = () => daSistemareModal();
