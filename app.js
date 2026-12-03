@@ -3,7 +3,7 @@
 (function () {
 'use strict';
 
-const VERSIONE = '1.42.1';
+const VERSIONE = '1.43.0';
 
 /* =========================================================
    Utilità
@@ -144,7 +144,7 @@ function fmtLitri(q) {
 const fmtSf = (p, q) => inLitri(p) ? fmtLitri(q) : fmtKg(q);
 const fq = (p, q) => isSfuso(p) ? fmtSf(p, q) : `${fmtNum(q)} pz`;
 /* nome da mostrare per una vendita: se il prodotto è stato tolto dal catalogo, quello scritto nella vendita (dalla 1.14.1) */
-const nomeVendita = v => !v.prodottoId ? (v.codice || '?') : prodotto(v.prodottoId) ? prodotto(v.prodottoId).nome : v.nome ? `${v.nome} (eliminato)` : 'Prodotto eliminato';
+const nomeVendita = v => !v.prodottoId ? (v.codice || v.nome || '?') : prodotto(v.prodottoId) ? prodotto(v.prodottoId).nome : v.nome ? `${v.nome} (eliminato)` : 'Prodotto eliminato';
 const ELIMINATI = 'Prodotti eliminati';
 const alKg = p => isSfuso(p) ? ' ' + UNITA[unitaDi(p)].al : '';             // prezzo di vendita
 const prezzoBreve = p => { const pr = prezzoVendita(p); return pr == null ? '–' : fmtEuro(perUnita(p, pr)) + (isSfuso(p) ? UNITA[unitaDi(p)].corto : ''); };
@@ -171,14 +171,14 @@ function beep() {
    Dati (IndexedDB) – tutto in memoria, scrittura immediata
    ========================================================= */
 const DB_NAME = 'spesasfusa-magazzino';
-const STORES = ['fornitori', 'prodotti', 'lotti', 'ordini', 'sprechi', 'vendite', 'chiusure', 'fatture', 'spese', 'meta'];
-const DATI = ['fornitori', 'prodotti', 'lotti', 'ordini', 'sprechi', 'vendite', 'chiusure', 'fatture', 'spese'];   // archivi salvati nel backup
+const STORES = ['fornitori', 'prodotti', 'lotti', 'ordini', 'sprechi', 'vendite', 'chiusure', 'fatture', 'spese', 'pacchi', 'meta'];
+const DATI = ['fornitori', 'prodotti', 'lotti', 'ordini', 'sprechi', 'vendite', 'chiusure', 'fatture', 'spese', 'pacchi'];   // archivi salvati nel backup
 let db;
-const S = { fornitori: new Map(), prodotti: new Map(), lotti: new Map(), ordini: new Map(), sprechi: new Map(), vendite: new Map(), chiusure: new Map(), fatture: new Map(), spese: new Map(), meta: {}, coda: new Map() };
+const S = { fornitori: new Map(), prodotti: new Map(), lotti: new Map(), ordini: new Map(), sprechi: new Map(), vendite: new Map(), chiusure: new Map(), fatture: new Map(), spese: new Map(), pacchi: new Map(), meta: {}, coda: new Map() };
 
 function openDB() {
   return new Promise((res, rej) => {
-    const r = indexedDB.open(DB_NAME, 6);
+    const r = indexedDB.open(DB_NAME, 7);
     r.onupgradeneeded = () => {
       const d = r.result;
       for (const s of STORES) if (!d.objectStoreNames.contains(s)) d.createObjectStore(s, { keyPath: s === 'meta' ? 'key' : 'id' });
@@ -1164,6 +1164,7 @@ routes.home = () => {
     ${rv.length ? `<div class="gr-h-grafico">${graficoOre(ore)}</div>` : ''}
     <div class="gr-h-piede"><span><small>Media ${deiG}</small><b>${mediaG == null ? '–' : euroG(mediaG)}</b></span><span><small>Ora più forte</small><b>${mxOra > 0 ? `${ore.indexOf(mxOra)}–${ore.indexOf(mxOra) + 1} · ${euroG(mxOra)}` : '–'}</b></span></div>
   </section>`;
+  html += cartaPacchiHome();   // pacchi regalo (dalla 1.43.0): ben visibile, subito sotto «Oggi»
   // --- da fare ---
   const df = riquadriDaFare();
   html += `<div class="gr-sez">Da fare</div>` + (df.length ? `<div class="df-griglia">${df.join('')}</div>` : '<div class="df-niente">Niente da fare: tutto in ordine.</div>');
@@ -1574,7 +1575,7 @@ const importo = v => { const pr = prezzoRiga(v); return pr == null ? null : cent
 const mancaVisibile = v => !soloUscite(prodotto(v.prodottoId)) && (v.mancanti || 0) > (isSfuso(prodotto(v.prodottoId)) ? Math.max(tolleranza(prodotto(v.prodottoId)), 0.001) : 0);
 const fmtOra = ts => { const d = new Date(ts); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 const venditeDel = data => [...S.vendite.values()].filter(v => v.data === data).sort((a, b) => b.creato - a.creato);
-const ultimaRiga = () => venditeDel(todayISO())[0] || null;
+const ultimaRiga = () => venditeDel(todayISO()).find(v => v.origine !== 'pacco') || null;   // i pacchi regalo pagati non sono del Banco (dalla 1.43.0)
 const daSistemare = () => [...S.vendite.values()].filter(v => !v.prodottoId && v.codice);
 
 /* le operazioni del banco vanno in fila, così due scansioni veloci non si pestano i piedi */
@@ -1918,8 +1919,8 @@ routes.banco = () => {
   if (modoBreve(BANCO.modo) && current.fresh) { BANCO.modo = 'vendita'; clearTimeout(BANCO.timer); }   // tornando al Banco si riparte da Vendita
   if (BANCO.modo === 'cucina' && current.fresh && Date.now() - (BANCO.toccato || 0) > 10 * 60000) BANCO.modo = 'vendita';   // tornando al banco dopo un po' si riparte da Vendita
   if (BANCO.modo === 'cucina') return bancoCucina();
-  const righe = venditeDel(todayISO());
-  const tot = righe.reduce((t, v) => t + (importo(v) || 0), 0);
+  const tutteOggi = venditeDel(todayISO()), righe = tutteOggi.filter(v => v.origine !== 'pacco');   // i pacchi regalo pagati contano nel totale, ma non sono righe del Banco
+  const tot = tutteOggi.reduce((t, v) => t + (importo(v) || 0), 0);
   const codiciDS = new Set(daSistemare().map(v => v.codice)).size;
   const vend = BANCO.modo === 'vendita', u = righe[0];
   const aperta = vend && S.meta.spesaCliente ? S.meta.spesaCliente.id : null, uInSpesa = !!(aperta && u && u.spesa === aperta);
@@ -4504,7 +4505,7 @@ routes.categoria = arg => {
    - si scarica solo quello che è cambiato dall'ultima volta (più 15 secondi di margine)
    ========================================================= */
 const SYNC_CONF = { apiKey: 'AIzaSyBj_vigsG7m3jQg3MaRSBTwoKkXcPB3HKk', projectId: 'magazzino-spesa-sfusa-69c90', email: 'laspesasfusa@gmail.com' };   // dati pubblici del progetto Firebase: a proteggere i dati sono password e regole
-const SYNC_STORES = ['fornitori', 'prodotti', 'lotti', 'ordini', 'sprechi', 'vendite', 'chiusure', 'fatture', 'spese'];
+const SYNC_STORES = ['fornitori', 'prodotti', 'lotti', 'ordini', 'sprechi', 'vendite', 'chiusure', 'fatture', 'spese', 'pacchi'];
 const SYNC_META = ['settings', 'etiPosizione', 'riordinoTolti', 'etiCoda'];
 const syncConf = () => ({ ...SYNC_CONF, ...(S.meta.syncConf || {}) });
 const syncPronta = () => !!(syncConf().apiKey && syncConf().projectId);
@@ -4713,7 +4714,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) giro
 function aggiornaVista() {
   aggiornaBadge();
   const ae = document.activeElement;
-  if (modal.open || ['prodotto', 'fornitore', 'impostazioni', 'chiusura', 'regole'].includes(current.name) || (ae && ae.matches && ae.matches('input,textarea,select'))) { SYNC.ridisegna = true; return; }
+  if (modal.open || ['prodotto', 'fornitore', 'impostazioni', 'chiusura', 'regole'].includes(current.name) || (current.name === 'pacco' && !String(current.arg || '').includes('/')) || (ae && ae.matches && ae.matches('input,textarea,select'))) { SYNC.ridisegna = true; return; }
   render();
 }
 function testoStato() {
@@ -6601,6 +6602,407 @@ A.senza = () => { };
    Avvio
    ========================================================= */
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installPrompt = e; if (['home', 'impostazioni'].includes(current.name)) render(); });
+/* =========================================================
+   PACCHI REGALO (dalla 1.43.0): gli ordini dei pacchi di Natale, promemoria per il negozio.
+   - un ordine ha uno o più pacchi diversi; ogni pacco ha quanti uguali, un budget e il contenuto (di UN pacco)
+   - «Conferma»: i prodotti escono dal magazzino (contenuto × quanti). «Modifica» li rimette e si può cambiare
+   - «Pronto»: l'ordine va nell'Archivio. «Riapri» lo riporta fra i confermati
+   - «Pagato»: diventa fatturato del giorno (vendite con origine 'pacco', senza confezioni: il magazzino l'ha già scalato
+     la conferma). Se il budget è diverso dalla somma dei prodotti, la differenza è una riga a parte, così il fatturato
+     è quello che paga il cliente. Il Banco non mostra queste vendite.
+   ========================================================= */
+const ICO_PACCO = '<rect x="3.5" y="8" width="17" height="4" rx="1"/><path d="M5 12v8h14v-8M12 8v12M12 8C10 4 6 4 6 6.5S9.5 8 12 8zM12 8c2-4 6-4 6-1.5S14.5 8 12 8z"/>';
+const ICO_CASA = '<path d="M4 11l8-7 8 7M6 9.5V20h12V9.5M10 20v-5h4v5"/>';
+const ICO_TEL = '<path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a1 1 0 0 1-1 1A16 16 0 0 1 4 5a1 1 0 0 1 1-1z"/>';
+const ICO_MSG = '<path d="M4 20l1.4-4.2A8 8 0 1 1 8.3 18.6z"/>';
+const ICO_PIU = '<path d="M12 5v14M5 12h14"/>';
+const ICO_MENO = '<path d="M5 12h14"/>';
+const BUDGET_PK = [15, 20, 30, 50];
+const STATI_PK = { bozza: 'Da fare', confermato: 'Confermato', pronto: 'Pronto' };
+let PK = { filtro: 'tutti', q: '' };
+const normPk = o => ({ consegna: 'ritiro', giorno: '', fascia: '', indirizzo: '', note: '', telefono: '', nome: '', stato: 'bozza', ...o,
+  tipi: (o.tipi || []).map(t => ({ quanti: 1, budget: null, ...t, righe: t.righe || [] })), pagamento: { stato: 'da', acconto: null, come: '', il: null, ...(o.pagamento || {}) } });
+const pacchiTutti = () => [...S.pacchi.values()].map(normPk);
+const pk = id => { const o = id && S.pacchi.get(id); return o ? normPk(o) : null; };
+const pkCorrente = () => current.name === 'pacco' ? pk(String(current.arg || '').split('/')[0]) : null;
+const tipoVuoto = n => ({ id: uid('t'), nome: n > 1 ? `Pacco ${n}` : 'Pacco', quanti: 1, budget: null, righe: [] });
+const euroPk = n => Number.isInteger(+n) ? `${n} €` : fmtEuro(n);
+const prezzoRigaPk = r => r.prezzo ?? (prodotto(r.prodottoId) ? prezzoVendita(prodotto(r.prodottoId)) : null);
+const compostoTipo = t => centesimi(t.righe.reduce((s, r) => s + (prezzoRigaPk(r) || 0) * r.qta, 0));
+const haBudget = t => t.budget != null && t.budget !== '' && !isNaN(t.budget);
+const prezzoTipo = t => haBudget(t) ? +t.budget : compostoTipo(t);   // quanto costa un pacco al cliente: il budget, se c'è
+const totalePacco = o => centesimi(o.tipi.reduce((s, t) => s + prezzoTipo(t) * (+t.quanti || 0), 0) + (+o.costoConsegna || 0));
+const pagatoPacco = o => o.pagamento.stato === 'pagato' ? totalePacco(o) : o.pagamento.stato === 'acconto' ? (+o.pagamento.acconto || 0) : 0;
+const restaPacco = o => Math.max(0, centesimi(totalePacco(o) - pagatoPacco(o)));
+const nPacchi = o => o.tipi.reduce((s, t) => s + (+t.quanti || 0), 0);
+const sommaPacchi = a => a.reduce((s, o) => s + nPacchi(o), 0);
+const inArchivio = o => o.stato === 'pronto';
+const ordinePk = (a, b) => (a.giorno || '9999').localeCompare(b.giorno || '9999') || String(a.fascia || '').localeCompare(String(b.fascia || '')) || a.creato - b.creato;
+const testoPacchi = n => n === 1 ? '1 pacco' : n + ' pacchi';
+function riassuntoPk(o) {
+  const ts = o.tipi.filter(t => +t.quanti > 0);
+  if (!ts.length) return 'Nessun pacco';
+  if (ts.length === 1) { const t = ts[0]; return `${testoPacchi(+t.quanti)}${+t.quanti > 1 && prezzoTipo(t) ? ' × ' + euroPk(prezzoTipo(t)) : ''} · ${fmtEuro(totalePacco(o))}`; }
+  return `${testoPacchi(nPacchi(o))} · ${ts.length} tipi · ${fmtEuro(totalePacco(o))}`;
+}
+const consegnaPk = o => (o.consegna === 'domicilio' ? 'A domicilio' : 'Ritiro in negozio') + (o.fascia ? ' · ' + o.fascia : '');
+function giornoPk(d, corto = false) {
+  if (!d) return 'Senza giorno';
+  const n = daysUntil(d), x = isoToDate(d), s = `${GIORNI_SETT[x.getDay()]} ${x.getDate()} ${MESI[x.getMonth()]}`;
+  if (corto) return n === 0 ? 'Oggi' : n === 1 ? 'Domani' : n < 0 ? 'In ritardo' : s;
+  return n === 0 ? 'Oggi · ' + s : n === 1 ? 'Domani · ' + s : s;
+}
+const pillStato = o => `<span class="pk-pill ${o.stato}">${STATI_PK[o.stato] || ''}</span>`;
+const pillPag = o => o.pagamento.stato === 'pagato' ? '<span class="pk-pill pagato">Pagato</span>'
+  : o.pagamento.stato === 'acconto' ? `<span class="pk-pill acconto">Acconto${+o.pagamento.acconto ? ' ' + euroPk(+o.pagamento.acconto) : ''}</span>` : '<span class="pk-pill dapagare">Da pagare</span>';
+function telPk(t) {
+  let x = String(t || '').replace(/[^\d+]/g, '');
+  if (x.startsWith('+')) x = x.slice(1); else if (x.startsWith('00')) x = x.slice(2); else if (/^3\d{8,9}$/.test(x) || /^0\d{5,10}$/.test(x)) x = '39' + x;
+  return x.length >= 8 ? x : '';
+}
+function messaggioPk(o) {
+  const nome = (o.nome || '').split(' ')[0], quando = o.giorno ? `${giornoPk(o.giorno, true).toLowerCase().replace('in ritardo', 'appena puoi')}${o.fascia ? ' alle ' + o.fascia : ''}` : '';
+  const pacco = nPacchi(o) > 1 ? 'i tuoi pacchi regalo sono pronti' : 'il tuo pacco regalo è pronto';
+  const dove = o.consegna === 'domicilio' ? (quando ? `: te li portiamo ${quando}` : ': ti scriviamo quando passiamo') : (quando ? `: ti aspettiamo ${quando}` : ': passa quando vuoi');
+  return `Ciao${nome ? ' ' + nome : ''}, ${pacco}${dove}. ${settings().negozio || 'La Spesa Sfusa'}`;
+}
+function rigaPk(o) {
+  const dom = o.consegna === 'domicilio';
+  return `<a class="pk-riga" href="#pacco/${esc(o.id)}" data-cerca="${esc(norm((o.nome || '') + ' ' + (o.telefono || '') + ' ' + (o.telefono || '').replace(/\D/g, '')))}">
+    <span class="pk-r-ico ${dom ? 'casa' : ''}">${svgB(dom ? ICO_CASA : ICO_PACCO, 22)}</span>
+    <span class="bn-tx"><span class="bn-nm">${esc(o.nome || 'Senza nome')}</span><span class="bn-sb">${esc(riassuntoPk(o))}</span><span class="bn-sb">${esc(consegnaPk(o))}</span></span>
+    <span class="pk-r-st">${pillStato(o)}${pillPag(o)}</span></a>`;
+}
+/* la carta in Home: si vede subito cosa c'è da preparare, cosa esce oggi e domani, quanto resta da incassare */
+function cartaPacchiHome() {
+  const tutti = pacchiTutti(), attivi = tutti.filter(o => !inArchivio(o)), domani = piuGiorni(1), oggi = todayISO();
+  const daFare = attivi.filter(o => o.stato === 'bozza'), conf = attivi.filter(o => o.stato === 'confermato');
+  const prossimi = attivi.filter(o => o.giorno && o.giorno <= domani).sort(ordinePk), inc = centesimi(tutti.reduce((s, o) => s + restaPacco(o), 0));
+  return `<a class="pk-home" href="#pacchi">
+    <div class="pk-hm-top"><span class="pk-hm-ico">${svgB(ICO_PACCO, 26)}</span><span class="pk-hm-tit"><b>Pacchi regalo</b><small>${attivi.length ? (attivi.length === 1 ? '1 ordine aperto' : attivi.length + ' ordini aperti') : 'Nessun ordine aperto'}</small></span>${FRECCIA_B}</div>
+    <div class="pk-hm-num"><span><b>${sommaPacchi(daFare)}</b><small>da fare</small></span><span><b>${sommaPacchi(conf)}</b><small>confermati</small></span><span><b>${euroG(inc)}</b><small>da incassare</small></span></div>
+    ${prossimi.length ? `<div class="pk-hm-pross">${prossimi.slice(0, 3).map(o => `<span class="${o.giorno < oggi ? 'ritardo' : ''}"><b>${esc(giornoPk(o.giorno, true))}${o.fascia ? ' ' + esc(o.fascia) : ''}</b>${esc(o.nome || 'Senza nome')} · ${o.consegna === 'domicilio' ? 'domicilio' : 'ritiro'} · ${esc(STATI_PK[o.stato].toLowerCase())}</span>`).join('')}${prossimi.length > 3 ? `<span><b>+${prossimi.length - 3}</b>altri fra oggi e domani</span>` : ''}</div>` : ''}
+  </a>`;
+}
+routes.pacchi = arg => {
+  const archivio = arg === 'archivio', tutti = pacchiTutti(), attivi = tutti.filter(o => !inArchivio(o)), arch = tutti.filter(inArchivio);
+  let html = '', elenco;
+  if (archivio) {
+    html += `<div class="pk-info">${svgB(ICO_PACCO, 20)}<span>Qui ci sono i pacchi pronti. Tocca un ordine e «Riapri» per riportarlo fra i confermati.</span></div>`;
+    elenco = arch.sort((a, b) => ordinePk(b, a));
+  } else {
+    const daFare = attivi.filter(o => o.stato === 'bozza'), conf = attivi.filter(o => o.stato === 'confermato');
+    const inc = centesimi(tutti.reduce((s, o) => s + restaPacco(o), 0)), ord = centesimi(tutti.reduce((s, o) => s + totalePacco(o), 0));
+    html += `<section class="pk-hero">
+      <div class="pk-h-top"><span>Pacchi regalo · Natale</span>${svgB(ICO_PACCO, 26)}</div>
+      <div class="pk-h-stat">
+        <button type="button" data-act="pk-filtro" data-f="bozza" class="${PK.filtro === 'bozza' ? 'on' : ''}"><b>${sommaPacchi(daFare)}</b><small>da fare</small></button>
+        <button type="button" data-act="pk-filtro" data-f="confermato" class="${PK.filtro === 'confermato' ? 'on' : ''}"><b>${sommaPacchi(conf)}</b><small>confermati</small></button>
+        <a href="#pacchi/archivio"><b>${sommaPacchi(arch)}</b><small>pronti</small></a></div>
+      <div class="pk-h-piede"><span><small>Ordinato</small><b>${euroG(ord, true)}</b></span><button type="button" data-act="pk-filtro" data-f="dapagare" class="${PK.filtro === 'dapagare' ? 'on' : ''}"><small>Da incassare</small><b>${euroG(inc, true)}</b></button></div>
+    </section>
+    <div class="pk-barra"><label class="pk-cerca">${svgB(ICO_CERCA, 20)}<input type="search" id="pkCerca" placeholder="Cerca nome o telefono" autocomplete="off" aria-label="Cerca nome o telefono"></label>
+      <button class="bn-pill pk-nuovo" type="button" data-act="pk-nuovo">${svgB(ICO_PIU, 18)}Nuovo</button></div>
+    <div class="pk-filtri" role="group" aria-label="Quali ordini">${[['tutti', 'Tutti'], ['bozza', 'Da fare'], ['confermato', 'Confermati'], ['dapagare', 'Da pagare']].map(([k, l]) =>
+      `<button type="button" data-act="pk-filtro" data-f="${k}" class="${PK.filtro === k ? 'on' : ''}" aria-pressed="${PK.filtro === k}">${l}</button>`).join('')}</div>`;
+    elenco = (PK.filtro === 'dapagare' ? tutti.filter(o => restaPacco(o) > 0) : attivi.filter(o => PK.filtro === 'tutti' || o.stato === PK.filtro)).sort(ordinePk);
+  }
+  if (!elenco.length) html += `<div class="df-niente">${!tutti.length ? 'Ancora nessun ordine. Tocca «Nuovo» per il primo.' : archivio ? 'L\'archivio è vuoto: un ordine arriva qui quando tocchi «Pronto».' : 'Nessun ordine qui.'}</div>`;
+  else {
+    const gruppi = new Map(); for (const o of elenco) { const k = o.giorno || ''; if (!gruppi.has(k)) gruppi.set(k, []); gruppi.get(k).push(o); }
+    for (const [g, os] of gruppi) html += `<div class="pk-giorno"><div class="bn-sez ${g && g < todayISO() && !archivio ? 'pk-ritardo' : ''}">${esc(g && g < todayISO() && !archivio ? 'In ritardo · ' + giornoPk(g) : giornoPk(g))} · ${os.length}</div><div class="bn-lista">${os.map(rigaPk).join('')}</div></div>`;
+  }
+  if (!archivio) html += `<a class="pk-archivio" href="#pacchi/archivio">${svgB('<path d="M4 7h16v4H4zM6 11v8h12v-8M10 15h4"/>', 22)}<span>Archivio</span><b>${arch.length}</b>${FRECCIA_B}</a>`;
+  return { title: archivio ? 'Archivio pacchi' : 'Pacchi regalo', html: `<div class="pk">${html}</div>`, back: archivio ? '#pacchi' : '#home', tab: 'home',
+    mount: b => {
+      const i = b.querySelector('#pkCerca'); if (!i) return;
+      const filtra = () => {
+        PK.q = i.value; const q = norm(i.value);
+        b.querySelectorAll('.pk-riga').forEach(r => { r.hidden = !!q && !r.dataset.cerca.includes(q); });
+        b.querySelectorAll('.pk-giorno').forEach(g => { g.hidden = !g.querySelector('.pk-riga:not([hidden])'); });
+      };
+      i.value = PK.q || ''; i.addEventListener('input', filtra); if (PK.q) filtra();
+    } };
+};
+routes.pacco = arg => {
+  const [id, tipoId] = String(arg || '').split('/'), o = pk(id);
+  if (!o) return { title: 'Pacchi regalo', back: '#pacchi', tab: 'home', html: '<div class="df-niente">Questo ordine non c\'è più.</div>' };
+  return tipoId ? componiPk(o, tipoId) : schedaPk(o);
+};
+const infoTipo = t => { const n = t.righe.length; return `${n ? (n === 1 ? '1 prodotto' : n + ' prodotti') + ' · ' + fmtEuro(compostoTipo(t)) : 'Ancora vuoto'}${haBudget(t) ? ' di ' + euroPk(+t.budget) : ''}`; };
+function barraTipo(t) {
+  if (!haBudget(t) || !+t.budget) return '';
+  const c = compostoTipo(t), b = +t.budget;
+  return `<div class="pk-barra-b"><i class="${c > b ? 'oltre' : ''}" style="width:${Math.min(100, c / b * 100).toFixed(1)}%"></i></div>`;
+}
+function tipoPk(o, t) {
+  const bozza = o.stato === 'bozza', b = haBudget(t) ? +t.budget : null, altro = b != null && !BUDGET_PK.includes(b);
+  return `<div class="pk-tipo" data-t="${esc(t.id)}">
+    <div class="pk-tp-riga"><input class="pk-tp-nome" type="text" data-k="nome" value="${esc(t.nome)}" aria-label="Nome del pacco" autocomplete="off">
+      <label class="pk-tp-n"><span>×</span><input type="number" inputmode="numeric" min="1" step="1" data-k="quanti" value="${+t.quanti || 1}" aria-label="Quanti pacchi uguali" ${bozza ? '' : 'disabled'}></label></div>
+    <div class="pk-budget" role="group" aria-label="Budget per pacco">${BUDGET_PK.map(x => `<button type="button" data-act="pk-budget" data-t="${esc(t.id)}" data-v="${x}" class="${b === x ? 'on' : ''}">${x} €</button>`).join('')}
+      <label class="pk-b-altro ${altro ? 'on' : ''}"><input type="text" inputmode="decimal" data-k="budget" value="${altro ? esc(fmtNum(b)) : ''}" placeholder="altro" aria-label="Altro budget"><span>€</span></label></div>
+    ${barraTipo(t)}
+    <div class="pk-tp-giu"><span class="pk-tp-info" data-tot="t-${esc(t.id)}">${esc(infoTipo(t))}</span>
+      ${bozza && o.tipi.length > 1 ? `<button class="pk-togli" type="button" data-act="pk-tipo-togli" data-t="${esc(t.id)}">Togli</button>` : ''}
+      <a class="bn-pill ${bozza ? 'pk-scuro' : ''}" href="#pacco/${esc(o.id)}/${esc(t.id)}">${bozza ? 'Componi' : 'Vedi'}</a></div>
+  </div>`;
+}
+function azioniPk(o) {
+  const vuoto = !o.tipi.some(t => t.righe.length);
+  if (o.stato === 'bozza') return `<button class="pk-az primo" type="button" data-act="pk-conferma" ${vuoto ? 'disabled' : ''}>${svgB(ICO_OK, 22)}Conferma</button>
+    <div class="pk-t-nota">${vuoto ? 'Prima componi i pacchi: «Componi», poi scansiona i prodotti.' : 'Con «Conferma» i prodotti escono dal magazzino.'}</div>`;
+  if (o.stato === 'confermato') return `<div class="pk-az-due"><button class="pk-az primo" type="button" data-act="pk-pronto">${svgB(ICO_PACCO, 22)}Pronto</button><button class="pk-az" type="button" data-act="pk-modifica">Modifica</button></div>
+    <div class="pk-t-nota">«Pronto» lo mette in archivio. «Modifica» rimette i prodotti in magazzino.</div>`;
+  return `<button class="pk-az" type="button" data-act="pk-riapri">Riapri</button><div class="pk-t-nota">È nell'archivio dei pacchi pronti.</div>`;
+}
+function schedaPk(o) {
+  const bozza = o.stato === 'bozza', dom = o.consegna === 'domicilio', pg = o.pagamento, iStato = ['bozza', 'confermato', 'pronto'].indexOf(o.stato);
+  const quando = t => t ? `${fmtDate(todayISO(new Date(t)))}` : '';
+  const passi = [['Ordinato', o.creato], ['Confermato', o.confermatoIl], ['Pronto', o.prontoIl]];
+  const manca = o.tipi.reduce((s, t) => s + t.righe.filter(r => r.mancanti > 0).length, 0);
+  let html = `<section class="pk-testa">
+    <div class="pk-t-lab">${pillStato(o)}${pillPag(o)}</div>
+    <h2 id="pkTitolo">${esc(o.nome || 'Nuovo ordine')}</h2>
+    <div class="pk-t-sub" data-tot="sub">${esc(riassuntoPk(o))}</div>
+    <ol class="pk-passi">${passi.map(([l, t], i) => `<li class="${i < iStato ? 'fatto' : i === iStato ? 'qui' : ''}"><i></i><b>${l}</b><small>${quando(t)}</small></li>`).join('')}</ol>
+    ${azioniPk(o)}
+  </section>`;
+  if (manca) html += `<div class="bn-manca"><b>${manca === 1 ? '1 prodotto non risultava' : manca + ' prodotti non risultavano'} in negozio alla conferma.</b> Forse manca un arrivo: registralo in Arrivi.</div>`;
+  html += `<div class="pk-form" data-auto>
+    <section class="pk-card"><span class="gr-lab">Cliente</span>
+      <label class="field">Nome o azienda<input type="text" id="pkNome" value="${esc(o.nome)}" autocomplete="off" ${o.nome ? '' : 'autofocus'}></label>
+      <label class="field">Telefono<input type="tel" id="pkTel" value="${esc(o.telefono)}" autocomplete="off"></label>
+      <div class="pk-tasti"><button class="bn-pill" type="button" data-act="pk-chiama">${svgB(ICO_TEL, 18)}Chiama</button><button class="bn-pill" type="button" data-act="pk-avvisa">${svgB(ICO_MSG, 18)}Avvisa</button></div>
+      <label class="pk-check"><input type="checkbox" id="pkFatt" ${o.fattura ? 'checked' : ''}><span>Vuole la fattura <small>(dati nelle note)</small></span></label>
+    </section>
+    <section class="pk-card"><div class="pk-c-testa"><span class="gr-lab">Pacchi · <span data-tot="n">${nPacchi(o)}</span></span><b data-tot="ordine">${fmtEuro(totalePacco(o))}</b></div>
+      ${o.tipi.map(t => tipoPk(o, t)).join('')}
+      ${bozza ? `<button class="bn-pill largo" type="button" data-act="pk-tipo-nuovo">${svgB(ICO_PIU, 18)}Aggiungi</button><div class="pk-nota">«Aggiungi» per un altro pacco diverso nello stesso ordine.</div>` : ''}
+    </section>
+    <section class="pk-card"><span class="gr-lab">Consegna</span>
+      <div class="pk-seg" role="group" aria-label="Consegna">${[['ritiro', 'Ritiro'], ['domicilio', 'Domicilio']].map(([k, l]) => `<button type="button" data-act="pk-consegna" data-v="${k}" class="${o.consegna === k ? 'on' : ''}" aria-pressed="${o.consegna === k}">${l}</button>`).join('')}</div>
+      <div class="pk-due"><label class="field">Giorno<input type="date" id="pkGiorno" value="${esc(o.giorno)}"></label><label class="field">Ora<input type="text" id="pkFascia" value="${esc(o.fascia)}" placeholder="17:30 o 15–17" autocomplete="off"></label></div>
+      ${dom ? `<label class="field">Indirizzo<input type="text" id="pkInd" value="${esc(o.indirizzo)}" autocomplete="off"></label>
+      <label class="field">Costo della consegna<input type="text" inputmode="decimal" id="pkCosto" value="${o.costoConsegna ? esc(fmtNum(o.costoConsegna)) : ''}" placeholder="gratis"></label>` : ''}
+    </section>
+    <section class="pk-card"><div class="pk-c-testa"><span class="gr-lab">Pagamento</span><b data-tot="resta">${pg.stato === 'pagato' ? 'Pagato' : 'Resta ' + fmtEuro(restaPacco(o))}</b></div>
+      <div class="pk-seg tre" role="group" aria-label="Pagamento">${[['da', 'Da pagare'], ['acconto', 'Acconto'], ['pagato', 'Pagato']].map(([k, l]) => `<button type="button" data-act="pk-pag" data-v="${k}" class="${pg.stato === k ? 'on ' + k : ''}" aria-pressed="${pg.stato === k}">${l}</button>`).join('')}</div>
+      ${pg.stato === 'acconto' ? `<label class="field">Già pagati<input type="text" inputmode="decimal" id="pkAcconto" value="${+pg.acconto ? esc(fmtNum(pg.acconto)) : ''}" placeholder="0,00"></label>` : ''}
+      ${pg.stato !== 'da' ? `<div class="pk-seg piccolo" role="group" aria-label="Come">${['Contanti', 'Carta', 'Bonifico'].map(c => `<button type="button" data-act="pk-come" data-v="${c}" class="${pg.come === c ? 'on' : ''}" aria-pressed="${pg.come === c}">${c}</button>`).join('')}</div>` : ''}
+      <div class="pk-nota">${pg.stato === 'pagato' ? `Nel fatturato del ${fmtDate(pg.il)}: ${fmtEuro(totalePacco(o))}.` : `Totale ${fmtEuro(totalePacco(o))}. Con «Pagato» entra nel fatturato del giorno.`}</div>
+    </section>
+    <section class="pk-card"><span class="gr-lab">Note</span>
+      <textarea id="pkNote" rows="3" placeholder="Colori della confezione, allergie, chi lo riceve, dati per la fattura…" aria-label="Note">${esc(o.note)}</textarea>
+      <div class="salva-stato faint small"></div>
+    </section>
+  </div>
+  <button class="pk-elimina" type="button" data-act="pk-elimina">Elimina</button>`;
+  return { title: 'Pacco regalo', html: `<div class="pk">${html}</div>`, back: '#pacchi', tab: 'home', nome: o.nome || 'Nuovo ordine',
+    mount: b => { autoSalva(b, () => leggiPk(o.id, b)); const n = b.querySelector('#pkNome'); if (n && !n.value) n.focus(); } };
+}
+function leggiPk(id, b) {
+  const o = pk(id); if (!o) return null;
+  const n = { ...o, tipi: o.tipi.map(t => ({ ...t })), pagamento: { ...o.pagamento } };
+  const val = s => { const e = b.querySelector(s); return e ? e.value : null; };
+  for (const [s, k] of [['#pkNome', 'nome'], ['#pkTel', 'telefono'], ['#pkGiorno', 'giorno'], ['#pkFascia', 'fascia'], ['#pkInd', 'indirizzo'], ['#pkNote', 'note']]) { const x = val(s); if (x != null) n[k] = x.trim(); }
+  const f = b.querySelector('#pkFatt'); if (f) n.fattura = f.checked;
+  const c = val('#pkCosto');
+  if (c != null) { if (!c.trim()) n.costoConsegna = null; else { const e = parseEuro(c); if (e == null) return { errore: 'Costo della consegna: scrivi un importo' }; n.costoConsegna = e; } }
+  const a = val('#pkAcconto');
+  if (a != null) { if (!a.trim()) n.pagamento.acconto = null; else { const e = parseEuro(a); if (e == null) return { errore: 'Già pagati: scrivi un importo' }; n.pagamento.acconto = e; } }
+  for (const t of n.tipi) {
+    const el = [...b.querySelectorAll('.pk-tipo')].find(x => x.dataset.t === t.id); if (!el) continue;
+    const nm = el.querySelector('[data-k="nome"]'); if (nm && nm.value.trim()) t.nome = nm.value.trim();
+    const q = el.querySelector('[data-k="quanti"]');
+    if (q && !q.disabled) { const x = parseInt(q.value, 10); if (!(x >= 1)) return { errore: 'Quanti pacchi: almeno 1' }; t.quanti = x; }
+    const bu = el.querySelector('[data-k="budget"]');
+    if (bu) { if (bu.value.trim()) { const x = parseEuro(bu.value); if (x == null) return { errore: 'Budget: scrivi un importo' }; t.budget = x; } else if (!BUDGET_PK.includes(+t.budget)) t.budget = null; }
+  }
+  if (JSON.stringify(n) === JSON.stringify(o)) return null;
+  return { salva: async () => { n.aggiornato = Date.now(); await salvaPk(n); aggiornaTotPk(b, n); } };
+}
+/* dopo il salvataggio automatico: si aggiornano i numeri senza ridisegnare (il cursore resta dov'è) */
+function aggiornaTotPk(b, o) {
+  const metti = (s, t) => b.querySelectorAll(s).forEach(e => { e.textContent = t; });
+  metti('#pkTitolo', o.nome || 'Nuovo ordine'); metti('[data-tot="sub"]', riassuntoPk(o)); metti('[data-tot="ordine"]', fmtEuro(totalePacco(o)));
+  metti('[data-tot="n"]', String(nPacchi(o))); metti('[data-tot="resta"]', o.pagamento.stato === 'pagato' ? 'Pagato' : 'Resta ' + fmtEuro(restaPacco(o)));
+  for (const t of o.tipi) metti(`[data-tot="t-${t.id}"]`, infoTipo(t));
+}
+const salvaPkOra = () => paginaSalva && current.name === 'pacco' ? paginaSalva() : Promise.resolve();
+async function salvaPk(o) { await save('pacchi', o); await fatturatoPk(o); }
+/* il fatturato del pacco: le righe che dovrebbero esserci; si riscrivono solo se cambiano */
+function righeFatturato(o) {
+  const out = [];
+  for (const t of o.tipi) {
+    const q = +t.quanti || 0; if (!q) continue;
+    for (const r of t.righe) out.push({ prodottoId: r.prodottoId || null, nome: r.nome, qta: r3(r.qta * q), prezzo: prezzoRigaPk(r), sfuso: !!r.sfuso });
+    if (haBudget(t)) { const d = centesimi((+t.budget - compostoTipo(t)) * q); if (Math.abs(d) >= 0.01) out.push({ prodottoId: null, nome: `Pacchi regalo «${t.nome}»: differenza dal budget`, qta: 1, prezzo: d }); }
+  }
+  if (+o.costoConsegna) out.push({ prodottoId: null, nome: 'Consegna pacchi regalo', qta: 1, prezzo: +o.costoConsegna });
+  return out;
+}
+async function fatturatoPk(o) {
+  const pagato = o.pagamento.stato === 'pagato', data = o.pagamento.il || todayISO();
+  const vecchie = [...S.vendite.values()].filter(v => v.pacco === o.id), voglio = pagato ? righeFatturato(o) : [];
+  const firma = a => a.map(x => [x.prodottoId, x.nome, x.qta, x.prezzo, x.data || data].join('|')).sort().join('\n');
+  if (firma(vecchie) === firma(voglio)) return;
+  for (const v of vecchie) await remove('vendite', v.id);
+  if (!voglio.length) return;
+  const ora = Date.now();
+  await saveMany('vendite', voglio.map(x => ({ id: uid('v'), tipo: 'vendita', data, creato: ora, aggiornato: ora, prodottoId: x.prodottoId, nome: x.nome, codice: null,
+    qta: x.qta, prezzo: x.prezzo, ...(x.sfuso ? { sfuso: true } : {}), prelievi: [], mancanti: 0, origine: 'pacco', pacco: o.id })));
+}
+/* COMPONI: come il Banco, ma ogni prodotto scansionato entra in UN pacco (il magazzino si muove solo con «Conferma») */
+function componiPk(o, tipoId) {
+  const t = o.tipi.find(x => x.id === tipoId);
+  if (!t) return { title: 'Componi', back: '#pacco/' + o.id, tab: 'home', html: '<div class="df-niente">Questo pacco non c\'è più.</div>' };
+  const bozza = o.stato === 'bozza', comp = compostoTipo(t), b = haBudget(t) ? +t.budget : null, n = t.righe.length, q = +t.quanti || 1;
+  const righe = [...t.righe].sort((x, y) => (y.agg || 0) - (x.agg || 0));
+  let html = `<section class="pk-comp">
+    <div class="pk-cm-lab"><span>${esc(o.nome || 'Senza nome')}</span><span>${esc(t.nome)} · ×${q}</span></div>
+    <div class="pk-cm-num"><b>${euroG(comp, true)}</b>${b ? `<span>di ${euroPk(b)}</span>` : ''}</div>
+    ${b ? `<div class="pk-cm-barra"><i class="${comp > b ? 'oltre' : ''}" style="width:${Math.min(100, b ? comp / b * 100 : 0).toFixed(1)}%"></i></div>` : ''}
+    <div class="pk-cm-sub">${b ? (comp > b ? `Oltre di ${fmtEuro(centesimi(comp - b))}` : comp === b ? 'Budget giusto' : `Mancano ${fmtEuro(centesimi(b - comp))}`) + ' · ' : ''}${n === 1 ? '1 prodotto' : n + ' prodotti'}${q > 1 ? ` · ordine ${euroG(centesimi(prezzoTipo(t) * q), true)}` : ''}</div>
+  </section>`;
+  html += `<div class="pk-info">${svgB(bozza ? ICO_PACCO : ICO_OK, 20)}<span>${bozza ? `Componi <b>un</b> pacco: con «Conferma» il magazzino scala tutto${q > 1 ? ' ×' + q : ''}.` : 'Confermato: per cambiarlo tocca «Modifica» nella scheda.'}</span></div>`;
+  if (bozza) html += azioniBanco('pk-c-annulla', !!n).replace('data-act="banco-senza"', 'data-act="pk-c-cerca"');
+  html += n ? `<div class="bn-sez">Nel pacco · ${n}</div><div class="bn-lista">${righe.map(r => rigaComp(t, r, bozza)).join('')}</div>`
+    : invitoScan('Scansiona il primo prodotto', 'Senza codice: tocca «Cerca».');
+  html += `<button class="pk-az primo" type="button" data-act="pk-fatto">${svgB(ICO_OK, 22)}Fatto</button>`;
+  return { title: 'Componi', html: `<div class="pk">${html}</div>`, back: '#pacco/' + o.id, tab: 'home', nome: `${o.nome || 'Pacco'} · ${t.nome}`, onScan: scanPk };
+}
+function rigaComp(t, r, bozza) {
+  const p = prodotto(r.prodottoId), pr = prezzoRigaPk(r), imp = pr == null ? null : centesimi(pr * r.qta), q = +t.quanti || 1;
+  const qt = x => r.sfuso ? (p ? fmtSf(p, x) : fmtKg(x)) : fmtNum(x) + ' pz';
+  const sub = [r.sfuso ? 'sfuso · ' + qt(r.qta) : qt(r.qta), q > 1 ? `in tutto ${qt(r3(r.qta * q))}` : '', r.mancanti > 0 ? `${qt(r.mancanti)} non risultavano in negozio` : ''].filter(Boolean).join(' · ');
+  const ctl = !bozza ? '' : r.sfuso ? `<span class="pk-cm-ctl"><button class="bn-pill" type="button" data-act="pk-c-peso" data-r="${esc(r.id)}">Cambia</button><button class="pk-x" type="button" data-act="pk-c-togli" data-r="${esc(r.id)}" aria-label="Togli">×</button></span>`
+    : `<div class="bn-qta piccolo" role="group" aria-label="Quantità"><button type="button" data-act="pk-c-qta" data-d="-1" data-r="${esc(r.id)}" aria-label="${r.qta > 1 ? 'Togli un pezzo' : 'Togli dal pacco'}">${svgB(ICO_MENO, 20)}</button><b class="bn-qta-n">${fmtNum(r.qta)}</b><button type="button" data-act="pk-c-qta" data-d="1" data-r="${esc(r.id)}" aria-label="Aggiungi un pezzo">${svgB(ICO_PIU, 20)}</button></div>`;
+  return `<div class="pk-cm-riga"><span class="bn-tx"><span class="bn-nm">${esc(p ? p.nome : (r.nome || 'Prodotto eliminato'))}</span><span class="bn-sb">${esc(sub)}</span></span><b class="pk-cm-pr">${imp == null ? '–' : fmtEuro(imp)}</b>${ctl}</div>`;
+}
+const tipoCorrente = () => { const o = pkCorrente(), tid = String(current.arg || '').split('/')[1]; return o && tid ? { o, t: o.tipi.find(x => x.id === tid) } : {}; };
+async function cambiaRighe(fn) {
+  const { o, t } = tipoCorrente(); if (!o || !t) return;
+  if (o.stato !== 'bozza') { toast('Confermato: per cambiarlo tocca «Modifica» nella scheda', { err: true }); return; }
+  const righe = fn(t.righe.map(r => ({ ...r })));
+  if (!righe) return;
+  await salvaPk({ ...o, tipi: o.tipi.map(x => x.id === t.id ? { ...x, righe } : x), aggiornato: Date.now() });
+  render();
+}
+function aggiungiPk(p, kg = null) {
+  const sf = isSfuso(p), d = sf ? r3(kg) : 1, ora = Date.now();
+  if (!(d > 0)) return;
+  return cambiaRighe(righe => {
+    const r0 = righe.find(r => r.prodottoId === p.id);
+    if (r0) { r0.qta = r3(r0.qta + d); r0.agg = ora; r0.ultimo = d; }
+    else righe.push({ id: uid('r'), prodottoId: p.id, nome: p.nome, qta: d, prezzo: prezzoVendita(p), ...(sf ? { sfuso: true } : {}), agg: ora, ultimo: d });
+    return righe;
+  });
+}
+const sceltoPk = p => {
+  const { o } = tipoCorrente();
+  if (o && o.stato !== 'bozza') { toast('Confermato: per cambiarlo tocca «Modifica» nella scheda', { err: true }); return; }
+  if (isSfuso(p)) pesoModal(p, { titolo: `${p.nome}: quanto nel pacco?`, onOk: kg => inCoda(() => aggiungiPk(p, kg)) });
+  else inCoda(() => aggiungiPk(p));
+};
+function scanPk(code) { const p = byCode(code); if (p) sceltoPk(p); else collegaCodice(code, sceltoPk); }
+A['pk-c-cerca'] = () => pickerModal({ title: 'Cerca il prodotto', intro: 'Il prodotto entra nel pacco.', onPick: sceltoPk });
+A['pk-c-annulla'] = () => inCoda(() => cambiaRighe(righe => {
+  const u = righe.slice().sort((a, b) => (b.agg || 0) - (a.agg || 0))[0]; if (!u) return null;
+  const tolto = u.ultimo && r3(u.qta - u.ultimo) > 0 ? u.ultimo : u.qta;
+  toast(`Tolto dal pacco: ${u.sfuso ? fmtKg(tolto) : fmtNum(tolto) + ' ×'} ${u.nome}`);
+  return tolto < u.qta ? righe.map(r => r.id === u.id ? { ...r, qta: r3(r.qta - tolto), ultimo: null, agg: (r.agg || 1) - 1 } : r) : righe.filter(r => r.id !== u.id);
+}));
+A['pk-c-qta'] = el => inCoda(() => cambiaRighe(righe => {
+  const r = righe.find(x => x.id === el.dataset.r); if (!r) return null;
+  const nq = r3(r.qta + (+el.dataset.d));
+  if (nq < 1) { toast('Tolto dal pacco: ' + r.nome); return righe.filter(x => x.id !== r.id); }
+  r.qta = nq; r.ultimo = null; return righe;
+}));
+A['pk-c-togli'] = el => inCoda(() => cambiaRighe(righe => { const r = righe.find(x => x.id === el.dataset.r); if (r) toast('Tolto dal pacco: ' + r.nome); return righe.filter(x => x.id !== el.dataset.r); }));
+A['pk-c-peso'] = el => {
+  const { t } = tipoCorrente(), r = t && t.righe.find(x => x.id === el.dataset.r), p = r && prodotto(r.prodottoId); if (!p) return;
+  pesoModal(p, { titolo: `${p.nome}: quanto nel pacco?`, ok: 'Cambia', iniziale: r.qta, onOk: kg => inCoda(() => cambiaRighe(rr => rr.map(x => x.id === r.id ? { ...x, qta: r3(kg), ultimo: null } : x))) });
+};
+A['pk-fatto'] = () => { const o = pkCorrente(); vai(o ? '#pacco/' + o.id : '#pacchi'); };
+A['pk-nuovo'] = async () => {
+  const ora = Date.now(), o = { id: uid('pk'), creato: ora, aggiornato: ora, nome: '', telefono: '', fattura: false, tipi: [tipoVuoto(1)], consegna: 'ritiro', giorno: '', fascia: '', indirizzo: '',
+    costoConsegna: null, pagamento: { stato: 'da', acconto: null, come: '', il: null }, note: '', stato: 'bozza' };
+  await save('pacchi', o); vai('#pacco/' + o.id);
+};
+A['pk-filtro'] = el => { const f = el.dataset.f; PK.filtro = PK.filtro === f && f !== 'tutti' ? 'tutti' : f; if (current.arg === 'archivio') vai('#pacchi'); else render(); };
+/* le azioni della scheda: prima si salva quello che è stato appena scritto */
+const azionePk = fn => () => inCoda(async () => { await salvaPkOra(); const o = pkCorrente(); if (o) await fn(o); });
+A['pk-budget'] = el => inCoda(async () => {
+  await salvaPkOra(); const o = pkCorrente(); if (!o) return;
+  const v = +el.dataset.v;
+  await salvaPk({ ...o, tipi: o.tipi.map(t => t.id === el.dataset.t ? { ...t, budget: +t.budget === v ? null : v } : t), aggiornato: Date.now() }); render();
+});
+A['pk-tipo-nuovo'] = azionePk(async o => { if (o.stato !== 'bozza') return; await salvaPk({ ...o, tipi: [...o.tipi, tipoVuoto(o.tipi.length + 1)], aggiornato: Date.now() }); render(); });
+A['pk-tipo-togli'] = el => inCoda(async () => {
+  await salvaPkOra(); const o = pkCorrente(); if (!o || o.stato !== 'bozza' || o.tipi.length < 2) return;
+  const t = o.tipi.find(x => x.id === el.dataset.t); if (!t) return;
+  if (t.righe.length && !(await confirmBox(`Tolgo «${t.nome}» con i suoi ${t.righe.length === 1 ? 'prodotto' : t.righe.length + ' prodotti'} dall'ordine?`, { ok: 'Togli', danger: true }))) return;
+  await salvaPk({ ...o, tipi: o.tipi.filter(x => x.id !== t.id), aggiornato: Date.now() }); render();
+});
+A['pk-consegna'] = el => inCoda(async () => { await salvaPkOra(); const o = pkCorrente(); if (!o || o.consegna === el.dataset.v) return; await salvaPk({ ...o, consegna: el.dataset.v, aggiornato: Date.now() }); render(); });
+A['pk-come'] = el => inCoda(async () => { await salvaPkOra(); const o = pkCorrente(); if (!o) return; await salvaPk({ ...o, pagamento: { ...o.pagamento, come: o.pagamento.come === el.dataset.v ? '' : el.dataset.v }, aggiornato: Date.now() }); render(); });
+A['pk-pag'] = el => inCoda(async () => {
+  await salvaPkOra(); const o = pkCorrente(), st = el.dataset.v; if (!o || o.pagamento.stato === st) return;
+  const n = { ...o, pagamento: { ...o.pagamento, stato: st, il: st === 'pagato' ? todayISO() : null }, aggiornato: Date.now() };
+  await salvaPk(n);
+  toast(st === 'pagato' ? `Pagato: ${fmtEuro(totalePacco(n))} nel fatturato di oggi` : o.pagamento.stato === 'pagato' ? 'Tolto dal fatturato' : st === 'acconto' ? 'Scrivi quanto ha già pagato' : 'Da pagare');
+  render();
+});
+A['pk-conferma'] = azionePk(async o => {
+  if (o.stato !== 'bozza') return;
+  if (!o.tipi.some(t => t.righe.length)) { toast('Il pacco è vuoto: tocca «Componi»', { err: true }); return; }
+  let manca = 0;
+  const tipi = [];
+  for (const t of o.tipi) {
+    const righe = [];
+    for (const r of t.righe) {
+      const q = r3(r.qta * (+t.quanti || 0));
+      const x = r.prodottoId && prodotto(r.prodottoId) && q > 0 ? await preleva(r.prodottoId, q) : { prelievi: [], mancanti: 0 };
+      if (x.mancanti > 0) manca++;
+      righe.push({ ...r, prelievi: x.prelievi, mancanti: x.mancanti });
+    }
+    tipi.push({ ...t, righe });
+  }
+  await salvaPk({ ...o, tipi, stato: 'confermato', confermatoIl: Date.now(), aggiornato: Date.now() });
+  toast(manca ? `Confermato. ${manca === 1 ? '1 prodotto non risultava' : manca + ' prodotti non risultavano'} in negozio` : 'Confermato: i prodotti sono usciti dal magazzino', { err: !!manca });
+  render();
+});
+A['pk-modifica'] = azionePk(async o => {
+  if (o.stato === 'bozza') return;
+  for (const t of o.tipi) for (const r of t.righe) if ((r.prelievi || []).length) await muovi(r.prelievi, 1);
+  await salvaPk({ ...o, stato: 'bozza', confermatoIl: null, prontoIl: null, aggiornato: Date.now(), tipi: o.tipi.map(t => ({ ...t, righe: t.righe.map(({ prelievi, mancanti, ...r }) => r) })) });
+  toast('I prodotti sono tornati in magazzino: ora puoi cambiare i pacchi'); render();
+});
+A['pk-pronto'] = azionePk(async o => {
+  if (o.stato !== 'confermato') return;
+  await salvaPk({ ...o, stato: 'pronto', prontoIl: Date.now(), aggiornato: Date.now() });
+  toast('Pronto: è nell\'archivio', { action: { label: 'Avvisa', run: () => A['pk-avvisa']() } }); render();
+});
+A['pk-riapri'] = azionePk(async o => { if (o.stato !== 'pronto') return; await salvaPk({ ...o, stato: 'confermato', prontoIl: null, aggiornato: Date.now() }); toast('Di nuovo fra i confermati'); render(); });
+const telAdesso = () => { const i = $('#pkTel'), o = pkCorrente(); return telPk(i ? i.value : o && o.telefono); };
+A['pk-chiama'] = () => { const t = telAdesso(); if (!t) { toast('Scrivi il telefono del cliente', { err: true }); return; } location.href = 'tel:+' + t; };
+A['pk-avvisa'] = () => {
+  const t = telAdesso(), o = pkCorrente(); if (!o) return;
+  if (!t) { toast('Scrivi il telefono del cliente', { err: true }); return; }
+  window.open(`https://wa.me/${t}?text=${encodeURIComponent(messaggioPk({ ...o, nome: ($('#pkNome') || {}).value ?? o.nome }))}`, '_blank', 'noopener');
+};
+A['pk-elimina'] = async () => {
+  await salvaPkOra(); const o = pkCorrente(); if (!o) return;
+  const conf = o.stato !== 'bozza', pag = [...S.vendite.values()].some(v => v.pacco === o.id);
+  if (!(await confirmBox(`Elimino l'ordine di ${o.nome || 'senza nome'}?${conf ? ' I prodotti tornano in magazzino.' : ''}${pag ? ' Esce anche dal fatturato.' : ''}`, { ok: 'Elimina', danger: true }))) return;
+  await inCoda(async () => {
+    if (conf) for (const t of o.tipi) for (const r of t.righe) if ((r.prelievi || []).length) await muovi(r.prelievi, 1);
+    for (const v of [...S.vendite.values()].filter(v => v.pacco === o.id)) await remove('vendite', v.id);
+    await remove('pacchi', o.id);
+  });
+  toast('Ordine eliminato'); vaiSu('#pacchi');
+};
 async function init() {
   try { db = await openDB(); await loadAll(); applicaRegole(); }
   catch (e) { $('#view').innerHTML = `<div class="notice red">Non riesco ad aprire i dati sul telefono: ${esc(e.message)}</div>`; return; }
