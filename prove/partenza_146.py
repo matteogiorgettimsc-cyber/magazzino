@@ -61,7 +61,7 @@ async def main():
 
         # ---------- Magazzino collegato al Firestore finto ----------
         await mag.goto(MAG + '#home'); await mag.wait_for_function('window.__app && window.__app.S')
-        check('Magazzino 1.46.0', await mag.evaluate('window.__app.VERSIONE') == '1.46.0')
+        check('Magazzino 1.46.0 o successivo', tuple(map(int, (await mag.evaluate('window.__app.VERSIONE')).split('.'))) >= (1, 46, 0))
         await mag.evaluate("""async () => { const a = window.__app, ora = Date.now();
           await a.setMeta('syncAuth', { email: 'laspesasfusa@gmail.com', refreshToken: 'rt', idToken: 'tok', exp: Date.now() + 36e5, uid: 'UIDNEGOZIO1' });
           await a.save('fornitori', { id: 'fA', nome: 'Alce Nero', metodo: 'email', creato: ora, aggiornato: ora });

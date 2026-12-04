@@ -15,6 +15,7 @@ Si lanciano con il sito servito in locale (dalla cartella del repository):
 | `catalogo_oggi.py` | Inventario del Catalogo: dati finti, misure e screenshot (i dati finti li usa anche `catalogo_145.py`) | `python3 -I prove/catalogo_oggi.py http://127.0.0.1:8765/ /tmp` |
 | `catalogo_145.py` | Catalogo e Fornitori dalla 1.45.0: categorie, Da sistemare, filtri, ricerca, scelta, indietro (52 controlli) | `python3 -I prove/catalogo_145.py http://127.0.0.1:8765/ /tmp` |
 | `partenza_146.py` | Partenza dei punti e tessere di prova, Magazzino e app clienti insieme sul Firestore finto (31 controlli) | `python3 -I prove/partenza_146.py /tmp` |
+| `gruppo1_147.py` | Arrivi (con Inventario), Scadenze, Sprechi e Ordini dalla 1.47.0: righe che si toccano, filtri, Gestito, In arrivo, schede degli Ordini, 360 px (85 controlli) | `python3 -I prove/gruppo1_147.py http://127.0.0.1:8765/ /tmp` |
 | `disegno.py` | Guarda una tavola statica del canvas di design (altezza e cosa esce dai lati) | `python3 -I prove/disegno.py file.dc.html 390 /tmp/x.png` |
 
 Servono `pip install playwright` e Chrome in `/usr/bin/google-chrome` (oppure cambia `executable_path`).

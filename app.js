@@ -3,7 +3,7 @@
 (function () {
 'use strict';
 
-const VERSIONE = '1.46.0';
+const VERSIONE = '1.47.0';
 
 /* =========================================================
    Utilità
@@ -1254,21 +1254,51 @@ function anteprimaData(d, vuota = '') {
   if (d.length === 6 || d.length === 8) { const r = parseScadenza(d); return r ? { t: `${fmtDateLong(r.iso)} · ${relDays(daysUntil(r.iso))}`, err: daysUntil(r.iso) < 0 } : { t: 'Data non valida', err: true }; }
   return { t: '', err: false };
 }
+/* ARRIVI (nuovo dalla 1.47.0): carta «Scansiona» con Scansiona · Cerca · Scrivi come al Banco; in Arrivo gli ordini
+   «In arrivo» (tocchi un prodotto e si apre già pronto); le righe non hanno pulsanti: si toccano e la finestra ha
+   Modifica, Esaurito, Buttato e, per quelle di oggi, Togli ed Etichette. Il tastierino è quello di prima. */
+const progressoRiga = r => { const ric = r.ricevuto || 0, ok = ric >= r.qta; return `<span class="ct-b ${ok ? 'neg' : 'vic'} od-prog">${fmtNum(Math.round(ric * 100) / 100)} / ${fmtNum(r.qta)}${ok ? ' ✓' : ''}</span>`; };
+const testaFornitore = (fid, sotto, link = false) => {
+  const f = fornitore(fid), [col, ico] = icoMetodo((f && f.metodo) || '');
+  const tx = `<b>${esc(nomeForn(fid))}</b><small>${sotto}</small>`;
+  return `<header class="od-testa"><span class="imp-ico ${col}" title="${esc(METODI[(f && f.metodo) || ''])}">${svgB(ico, 20)}</span>${link && f ? `<a class="od-tt" href="#fornitore/${encodeURIComponent(fid)}">${tx}</a>` : `<span class="od-tt">${tx}</span>`}</header>`;
+};
+function inArrivoHTML() {
+  const os = ordiniInviati(); if (!os.length) return '';
+  return `<div class="ct-sez"><span>In arrivo</span><b class="ar-n">${os.length === 1 ? '1 ordine' : os.length + ' ordini'}</b></div>` + os.map(o => {
+    const ok = o.righe.filter(r => (r.ricevuto || 0) >= r.qta).length;
+    const righe = [...o.righe].sort((a, b) => ((a.ricevuto || 0) >= a.qta) - ((b.ricevuto || 0) >= b.qta));   // prima quelli che mancano
+    return `<section class="od-forn">${testaFornitore(o.fornitoreId, `inviato il ${fmtDate(o.inviato).slice(0, 5)} · arrivati ${ok} su ${o.righe.length}`)}
+      ${righe.map(r => { const p = prodotto(r.prodottoId);
+        return `<button class="bn-riga" type="button" data-act="ar-apri" data-id="${esc(r.prodottoId)}" ${p ? '' : 'disabled'}><span class="bn-tx"><span class="bn-nm">${esc(p ? p.nome : 'Prodotto eliminato')}</span>${p && p.formato ? `<span class="bn-sb">${esc(p.formato)}</span>` : ''}</span>${progressoRiga(r)}${FRECCIA_B}</button>`; }).join('')}</section>`;
+  }).join('');
+}
+/* una confezione già in negozio: quanto, scadenza, quando è arrivata */
+function rigaLottoAr(l) {
+  const p = prodotto(l.prodottoId), d = l.scadenza ? daysUntil(l.scadenza) : null;
+  const sc = l.scadenza ? `<span class="ct-b ${d < 0 ? 'dom' : 'sc'}">${d < 0 ? 'scaduto il ' : 'scade '}${fmtDate(l.scadenza)}</span>` : '<span class="ct-b warn">senza scadenza</span>';
+  const arr = l.arrivo ? `<span class="ct-b neg">${{ inventario: 'contato', reso: 'reso del cliente' }[l.origine] || 'arrivato'} il ${fmtDate(l.arrivo).slice(0, 5)}</span>` : '';
+  return `<button class="bn-riga" type="button" data-act="lot-modifica" data-id="${esc(l.id)}"><span class="bn-tx"><span class="bn-nm">${fq(p, l.quantita)}</span><span class="ct-bd">${sc}${arr}${l.gestito ? `<span class="ct-b neg">${esc(l.nota || 'gestito')}</span>` : ''}</span></span>${FRECCIA_B}</button>`;
+}
 routes.carico = arg => {
   if (arg === 'inventario' && CS.modo !== 'inventario') CS = cambiaModo('inventario');
   if (arg !== 'inventario' && CS.modo === 'inventario' && !CS.pid && arg !== 'keep') CS = nuovoCarico('arrivo');
   const inv = CS.modo === 'inventario';
   const p = CS.pid ? prodotto(CS.pid) : null;
-  let html = `<div class="segmented"><button type="button" data-act="modo" data-m="arrivo" class="${inv ? '' : 'on'}">Arrivo merce</button><button type="button" data-act="modo" data-m="inventario" class="${inv ? 'on' : ''}">Inventario</button></div>`;
+  let html = `<div class="segmented"><button type="button" data-act="modo" data-m="arrivo" class="${inv ? '' : 'on'}">Arrivo</button><button type="button" data-act="modo" data-m="inventario" class="${inv ? 'on' : ''}">Inventario</button></div>`;
   if (!p) {
-    html += scanbox(inv ? 'Scansiona un prodotto sullo scaffale' : 'Scansiona il prodotto arrivato', 'Se non ha codice, cercalo per nome.', 'carico-cerca');
+    html += `<div class="ar-scan"><section class="ar-carta"><span class="ar-ic">${svgB(ICO_SCAN_B, 28)}</span><span class="ar-tx"><b>${inv ? 'Scansiona un prodotto sullo scaffale' : 'Scansiona il prodotto arrivato'}</b><span>Senza codice: Cerca, per nome.</span></span></section>
+      <div class="bn-azioni"><button class="bn-az" type="button" data-act="camera">${svgB(ICO_SCAN_B, 22)}<span>Scansiona</span></button>
+        <button class="bn-az" type="button" data-act="carico-cerca">${svgB(ICO_CERCA, 22)}<span>Cerca</span></button>
+        <button class="bn-az" type="button" data-act="scrivi-codice">${svgB(ICO_TASTI, 22)}<span>Scrivi</span></button></div></div>`;
+    if (!inv) html += inArrivoHTML();
   } else {
     const info = inv ? null : infoOrdine(p);
     const pr = anteprimaScad();
     const kgMode = (isSfuso(p) || kgPezzo(p)) && CS.unita === 'kg', virgola = kgMode && CS.field === 'qta';
-    html += `<div class="card">
-      <div class="row"><div class="spacer"><h2>${esc(p.nome)}</h2><div class="faint">${esc(nomeForn(p.fornitoreId))}${p.formato ? ' · ' + esc(p.formato) : ''}</div></div>${tagTipo(p)}</div>
-      ${info ? `<div class="notice green"><span>In ordine: <b>${fmtOrd(p, info.qta)}</b> · già arrivati <b>${aKg(p) ? fmtOrd(p, r3(info.ric)) : fmtNum(r3(info.ric))}</b></span></div>` : ''}
+    html += `<section class="bn-carta ar-prod" aria-label="${esc(p.nome)}">
+      <div class="bn-ca-lab"><span>${inv ? 'Contato' : 'Arrivato'}</span>${info ? `<span class="ct-b vic">in ordine ${fmtOrd(p, info.qta)} · arrivati ${aKg(p) ? fmtOrd(p, r3(info.ric)) : fmtNum(r3(info.ric))}</span>` : ''}</div>
+      <div><div class="bn-ca-nome">${esc(p.nome)}</div><div class="bn-ca-info">${esc(nomeForn(p.fornitoreId))}${p.formato ? ' · ' + esc(p.formato) : ''} ${tagTipo(p)}</div></div>
       ${isSfuso(p) && !p.pesoSacco && !inv && catDi(p) !== FV && !inLitri(p) ? `<div class="notice"><span>Sfuso senza ${inLitri(p) ? 'litri della ' + nomeSacco(p) : 'peso del sacco'}: scrivi i <b>${nomeBase(p)}</b>. Per contare a ${nomeSacco(p, 2)}, scrivi ${inLitri(p) ? 'i litri della ' + nomeSacco(p) : 'il peso del sacco'} nella <a href="#prodotto/${encodeURIComponent(p.id)}"><b>scheda</b></a>.</span></div>` : ''}
       <div class="kp-fields">
         <button type="button" class="kp-field ${CS.field === 'scad' ? 'on' : ''}" data-act="kp-field" data-f="scad" ${CS.senza ? 'disabled' : ''}><small>Scadenza</small><b>${CS.senza ? '—' : fmtScadDigits(CS.scad)}</b></button>
@@ -1285,24 +1315,19 @@ routes.carico = arg => {
         ${virgola ? `<button type="button" data-act="kp" data-k=",">,</button><button type="button" data-act="kp" data-k="0">0</button><button type="button" data-act="kp" data-k="back" aria-label="Cancella">⌫</button>
         <button type="button" class="ok largo" data-act="carico-salva">Salva</button>` : `<button type="button" data-act="kp" data-k="back" aria-label="Cancella">⌫</button><button type="button" data-act="kp" data-k="0">0</button>
         <button type="button" class="ok" data-act="carico-salva">Salva</button>`}</div>
-      <div class="row wrap"><label class="check spacer"><input type="checkbox" data-act="senza" ${CS.senza ? 'checked' : ''}> Senza scadenza</label>
-        <button class="btn small ghost" type="button" data-act="carico-annulla">Annulla</button></div>
-    </div>`;
+      <div class="ar-sotto"><label class="ar-sw"><span class="imp-switch"><input type="checkbox" data-act="senza" ${CS.senza ? 'checked' : ''}><span></span></span>Senza scadenza</label>
+        <button class="bn-pill" type="button" data-act="carico-annulla">Annulla</button></div>
+    </section>`;
     const gia = lottiAttivi().filter(l => l.prodottoId === p.id).sort((a, b) => (a.scadenza || '9').localeCompare(b.scadenza || '9'));
-    if (gia.length) {
-      html += `<div class="section-title"><h2>Già in negozio</h2><span class="count">${fq(p, gia.reduce((t, l) => t + (+l.quantita || 0), 0))}</span></div>
-        <div class="faint small">Per correggere una data o ${isSfuso(p) ? 'le quantità già caricate' : 'i pezzi già caricati'} tocca <b>Modifica</b>.</div>
-        <div class="list">${gia.map(l => rigaConfezione(l, { arrivo: true })).join('')}</div>`;
-    }
+    if (gia.length) html += `<div class="ct-sez"><span>Già in negozio</span><b class="ar-n">${fq(p, gia.reduce((t, l) => t + (+l.quantita || 0), 0))}</b></div><div class="bn-lista">${gia.map(rigaLottoAr).join('')}</div>`;
   }
   const oggi = [...S.lotti.values()].filter(l => l.arrivo === todayISO() && (l.origine || 'arrivo') === CS.modo).sort((a, b) => b.creato - a.creato);
-  html += `<div class="section-title"><h2>${inv ? 'Contati oggi' : 'Arrivati oggi'}</h2><span class="count">${oggi.length}</span></div>`;
-  html += oggi.length ? `<div class="list">${oggi.map(l => {
+  html += `<div class="ct-sez"><span>${inv ? 'Contati oggi' : 'Arrivati oggi'}</span>${oggi.length ? `<b class="ar-n">${oggi.length} · ${totaleQta(oggi.map(l => ({ prodottoId: l.prodottoId, qta: l.quantita })))}</b>` : ''}</div>`;
+  html += oggi.length ? `<div class="bn-lista">${oggi.map(l => {
     const pp = prodotto(l.prodottoId);
-    return `<div class="item" style="flex-wrap:wrap"><div class="main tappable" style="flex:1 1 60%" data-act="lot-modifica" data-id="${esc(l.id)}" role="button" tabindex="0"><div class="name">${esc(pp ? pp.nome : '?')}</div><div class="sub">${l.sacchi ? fmtSacchi(l.sacchi, pp) + ' = ' : l.kg ? fmtNum(l.kg) + ' kg = ' : ''}${fq(pp, l.quantita)} · ${l.scadenza ? 'scade ' + fmtDate(l.scadenza) : 'senza scadenza'}</div></div>
-      <div class="conf-acts"><button class="btn small" type="button" data-act="lot-modifica" data-id="${esc(l.id)}">${ICO_MATITA} Modifica</button>${pp && !pp.sfuso && (codiceNegozio(pp) || !(pp.codici || []).length) ? `<button class="btn small" type="button" data-act="lot-etichette" data-id="${esc(l.id)}">${codiceNegozio(pp) ? 'Etichette' : 'Crea codice ed etichette'}</button>` : ''}<button class="btn small ghost" type="button" data-act="lotto-annulla" data-id="${esc(l.id)}">Togli</button></div></div>`;
+    return `<button class="bn-riga" type="button" data-act="lot-modifica" data-id="${esc(l.id)}"><span class="bn-tx"><span class="bn-nm">${esc(pp ? pp.nome : '?')}</span><span class="bn-sb">${l.sacchi ? fmtSacchi(l.sacchi, pp) + ' = ' : l.kg ? fmtNum(l.kg) + ' kg = ' : ''}${fq(pp, l.quantita)} · ${l.scadenza ? 'scade ' + fmtDate(l.scadenza) : 'senza scadenza'}${l.creato ? ' · ' + fmtOra(l.creato) : ''}</span></span>${FRECCIA_B}</button>`;
   }).join('')}</div>` : `<div class="empty">Ancora niente oggi.</div>`;
-  return { title: inv ? 'Inventario' : 'Arrivo merce', html, back: '#home', tab: 'carico', onScan: caricoScan };
+  return { title: inv ? 'Inventario' : 'Arrivi', html, back: '#home', tab: 'carico', onScan: caricoScan };
 };
 function avvisoSoloUscite(p) { toast(`${p.nome}: per ${perSoloUscite(p)} non si registrano arrivi e inventario. Al banco si scansionano solo le vendite.`, { err: true, ms: 6000 }); }
 async function caricoScan(code) {
@@ -1369,62 +1394,70 @@ async function annullaLotto(id) {
 /* =========================================================
    SCADENZE
    ========================================================= */
-/* «In scadenza» (dalla 1.22.1, la prima): tutti i colori, gialli compresi, senza i gestiti; «Urgenti» solo scaduti, rossi e arancioni */
+/* «In scadenza» (dalla 1.22.1, la prima): tutti i colori, gialli compresi, senza i gestiti; «Urgenti» solo scaduti, rossi e arancioni.
+   Dalla 1.47.0: filtri in una riga con il numero, «Cerca o scansiona», data colorata a sinistra e Gestito · Esaurito · Buttato in una riga. */
 let SZ = { filtro: 'inscadenza', q: '' };
-const FILTRI = [['inscadenza', 'In scadenza'], ['urgenti', 'Urgenti'], ['scaduti', 'Scaduti'], ['tutti', 'Tutti'], ['gestiti', 'Gestiti']];
+const FILTRI = [['inscadenza', 'In scadenza'], ['urgenti', 'Urgenti'], ['scaduti', 'Scaduti'], ['gestiti', 'Gestiti'], ['tutti', 'Tutti']];
 const FASCE = [['scaduto', 'Scaduti'], ['rosso', 'Scadono a brevissimo'], ['arancio', 'Scadono presto'], ['giallo', 'Entro il mese'], ['ok', 'Più avanti']];
+function nelFiltro(l, filtro) {
+  if (!l.scadenza) return filtro === 'tutti';
+  const f = fascia(l);
+  if (filtro === 'gestiti') return !!l.gestito;
+  if (filtro === 'urgenti') return !l.gestito && ['scaduto', 'rosso', 'arancio'].includes(f);
+  if (filtro === 'scaduti') return f === 'scaduto';
+  if (filtro === 'inscadenza') return !l.gestito && f !== 'ok';
+  return true;
+}
 function lottiFiltrati() {
   const q = norm(SZ.q);
   return lottiAttivi().filter(l => {
     if (q) { const p = prodotto(l.prodottoId); return !!p && q.split(' ').every(w => norm(p.nome).includes(w)); }
-    if (!l.scadenza) return SZ.filtro === 'tutti';
-    const f = fascia(l);
-    if (SZ.filtro === 'gestiti') { if (!l.gestito) return false; }
-    else if (SZ.filtro === 'urgenti') { if (l.gestito || !['scaduto', 'rosso', 'arancio'].includes(f)) return false; }
-    else if (SZ.filtro === 'scaduti') { if (f !== 'scaduto') return false; }
-    else if (SZ.filtro === 'inscadenza') { if (l.gestito || f === 'ok') return false; }
-    return true;
+    return nelFiltro(l, SZ.filtro);
   }).sort((a, b) => (a.scadenza || '9').localeCompare(b.scadenza || '9'));
 }
+/* la data nel riquadro: giorno/mese e quanto manca (l'anno se è lontana) */
+function dataLotto(l) {
+  if (!l.scadenza) return '<b>—</b><small>senza</small>';
+  const d = daysUntil(l.scadenza), rel = d === 0 ? 'oggi' : d === 1 ? 'domani' : d === -1 ? 'ieri' : d < 0 ? `${-d} gg fa` : d < 100 ? `tra ${d} gg` : '20' + l.scadenza.slice(2, 4);
+  return `<b>${fmtDate(l.scadenza).slice(0, 5)}</b><small>${rel}</small>`;
+}
 function rigaLotto(l) {
-  const p = prodotto(l.prodottoId), f = fascia(l);
-  const when = l.scadenza ? `${fmtDate(l.scadenza)}<small>${relDays(daysUntil(l.scadenza))}</small>` : `—<small>senza scadenza</small>`;
-  return `<div class="lot ${f} ${l.gestito ? 'gestito' : ''}">
-    <div class="top" data-act="lot-modifica" data-id="${esc(l.id)}" role="button" tabindex="0" aria-label="Modifica ${esc(p ? p.nome : '')}"><div class="spacer"><div class="name" style="font-weight:650">${esc(p ? p.nome : '?')}</div>
-      <div class="sub small muted">${esc(p ? nomeForn(p.fornitoreId) : '')} · ${fq(p, l.quantita)} ${tagTipo(p)}${p && p.sfuso ? '<span class="tag sfuso">sfuso</span>' : ''}</div>
-      ${l.gestito ? `<div class="small" style="font-weight:700;color:var(--accent)">Gestito: ${esc(l.nota || 'sì')}</div>` : ''}</div>
-      <div class="when">${when}</div></div>
-    <div class="acts">
-      <button class="btn small" type="button" data-act="lot-modifica" data-id="${esc(l.id)}">${ICO_MATITA} Modifica</button>
-      <button class="btn small" type="button" data-act="lot-gestito" data-id="${esc(l.id)}">${l.gestito ? 'Non gestito' : 'Gestito'}</button>
-      <button class="btn small" type="button" data-act="lot-esaurito" data-id="${esc(l.id)}">Esaurito</button>
-      <button class="btn small danger" type="button" data-act="lot-buttato" data-id="${esc(l.id)}">Buttato</button></div></div>`;
+  const p = prodotto(l.prodottoId), f = l.scadenza ? fascia(l) : 'nessuna';
+  return `<div class="sc-lot ${l.gestito ? 'gestito' : ''}">
+    <button class="sc-su" type="button" data-act="lot-modifica" data-id="${esc(l.id)}" aria-label="Modifica ${esc(p ? p.nome : '')}"><span class="sc-dt ${f}">${dataLotto(l)}</span>
+      <span class="sc-tx"><span class="sc-nm">${esc(p ? p.nome : '?')}</span><span class="sc-sb">${esc(p ? nomeForn(p.fornitoreId) : '')} · ${fq(p, l.quantita)}${p && p.tipoScadenza === 'entro' ? '<span class="sc-tg fr">fresco</span>' : ''}${p && p.sfuso ? '<span class="sc-tg sf">sfuso</span>' : ''}</span>
+      ${l.gestito ? `<span class="sc-ges">${svgB(ICO_OK, 16)}${esc(l.nota || 'Gestito')}</span>` : ''}</span></button>
+    <div class="sc-az"><button type="button" class="${l.gestito ? 'on' : ''}" data-act="lot-gestito" data-id="${esc(l.id)}" aria-pressed="${!!l.gestito}">${l.gestito ? svgB(ICO_OK, 16) : ''}Gestito</button><button type="button" data-act="lot-esaurito" data-id="${esc(l.id)}">Esaurito</button><button type="button" class="ros" data-act="lot-buttato" data-id="${esc(l.id)}">Buttato</button></div></div>`;
 }
 function listaScadenzeHTML() {
   const ls = lottiFiltrati();
+  const testa = `<div class="ct-sez"><span>${ls.length === 1 ? '1 confezione' : ls.length + ' confezioni'}</span>${ls.some(l => l.scadenza) ? '<button class="ct-pill" type="button" data-act="sz-condividi">Condividi</button>' : ''}</div>`;
   if (!ls.length) {
     const msg = SZ.q ? 'Nessun prodotto caricato con questo nome.' : SZ.filtro === 'urgenti' ? 'Niente di urgente. Ottimo!' : SZ.filtro === 'inscadenza' ? 'Niente in scadenza. Ottimo!' : 'Niente da mostrare.';
     const altri = !SZ.q && SZ.filtro !== 'tutti' && lottiAttivi().length;
-    return `<div class="empty">${msg}${altri ? `<div style="margin-top:10px"><button class="btn small" type="button" data-act="sz-filtro" data-f="tutti">Vedi tutti i prodotti caricati</button></div>` : ''}</div>`;
+    return `<div class="empty">${msg}${altri ? `<div style="margin-top:10px"><button class="ct-pill" type="button" data-act="sz-filtro" data-f="tutti">Tutti</button></div>` : ''}</div>`;
   }
-  let html = '';
+  let html = testa;
   if (SZ.q && SZ.filtro !== 'tutti') html += `<div class="faint small">Ricerca su tutti i prodotti caricati, non solo «${esc((FILTRI.find(x => x[0] === SZ.filtro) || ['', ''])[1])}».</div>`;
   for (const [k, label] of [...FASCE, ['nessuna', 'Senza scadenza']]) {
-    const g = ls.filter(l => fascia(l) === k);
+    const g = ls.filter(l => (l.scadenza ? fascia(l) : 'nessuna') === k);
     if (!g.length) continue;
-    html += `<div class="section-title"><h2>${label}</h2><span class="count">${g.length}</span></div><div class="list">${g.map(rigaLotto).join('')}</div>`;
+    html += `<div class="ct-sez"><span>${label}</span><b class="ar-n">${g.length}</b></div><div class="sc-lista">${g.map(rigaLotto).join('')}</div>`;
   }
   return html;
 }
+const chipsScadenze = () => { const ls = lottiAttivi();
+  return `<div class="ct-filtri" role="group" aria-label="Filtri">${FILTRI.map(([k, l]) => `<button class="ct-chip ${SZ.filtro === k && !SZ.q ? 'on' : ''}" type="button" data-act="sz-filtro" data-f="${k}" aria-pressed="${SZ.filtro === k}">${l} <small class="ct-n">${ls.filter(x => nelFiltro(x, k)).length}</small></button>`).join('')}</div>`; };
 routes.scadenze = arg => {
   if (arg === '30') arg = 'inscadenza';   // vecchio filtro «Entro 30 giorni»
   if (current.fresh && arg && FILTRI.some(f => f[0] === arg)) SZ.filtro = arg;
-  const html = `${segScad('s')}<div class="chips">${FILTRI.map(([k, l]) => `<button class="chip ${SZ.filtro === k ? 'on' : ''}" type="button" data-act="sz-filtro" data-f="${k}">${l}</button>`).join('')}</div>
-    <div class="row"><input type="search" id="szQ" placeholder="Cerca un prodotto" value="${esc(SZ.q)}" autocomplete="off"><button class="btn small" type="button" data-act="sz-condividi">Condividi</button></div>
-    <div id="szList" class="stack">${listaScadenzeHTML()}</div>`;
+  const html = `${segScad('s')}
+    <label class="ct-cerca">${svgB(ICO_CERCA, 22)}<input type="search" id="szQ" placeholder="Cerca o scansiona" value="${esc(SZ.q)}" autocomplete="off" aria-label="Cerca un prodotto per nome"></label>
+    <div id="szChips">${chipsScadenze()}</div>
+    <div id="szList" class="ct-sotto">${listaScadenzeHTML()}</div>`;
   return {
     title: 'Scadenze', html, back: '#home', tab: 'scadenze',
-    mount: b => { const i = b.querySelector('#szQ'); i.addEventListener('input', () => { SZ.q = i.value; b.querySelector('#szList').innerHTML = listaScadenzeHTML(); }); },
+    mount: b => { const i = b.querySelector('#szQ'); i.addEventListener('input', () => { SZ.q = i.value; b.querySelector('#szList').innerHTML = listaScadenzeHTML(); b.querySelector('#szChips').innerHTML = chipsScadenze(); }); },
     onScan: code => { const p = byCode(code); if (p) { SZ.q = p.nome; SZ.filtro = 'tutti'; render(); } else collegaCodice(code, p2 => { SZ.q = p2.nome; SZ.filtro = 'tutti'; render(); }); }
   };
 };
@@ -1506,8 +1539,9 @@ async function annullaSpreco(id) {
   }
   await remove('sprechi', id); toast('Spreco annullato'); render();
 }
+const ICO_CONDIVIDI = '<path d="M12 15V4M8 8l4-4 4 4M5 13v6h14v-6"/>';
 let SPF = 'mese';
-const PERIODI = [['mese', 'Questo mese'], ['scorso', 'Mese scorso'], ['anno', 'Ultimi 12 mesi'], ['tutto', 'Tutto']];
+const PERIODI = [['mese', 'Questo mese', 'Mese'], ['scorso', 'Mese scorso', 'Scorso'], ['anno', 'Ultimi 12 mesi', '12 mesi'], ['tutto', 'Tutto', 'Tutto']];
 function periodo(f) {
   const t = new Date(), y = t.getFullYear(), m = t.getMonth();
   if (f === 'mese') return [todayISO(new Date(y, m, 1)), todayISO(t)];
@@ -1518,31 +1552,41 @@ function periodo(f) {
 const valoreSpreco = r => perso(r) && r.prezzoAcquisto != null ? r.prezzoAcquisto * r.qta : null;
 function sprechiPeriodo(f) { const [da, a] = periodo(f); return [...S.sprechi.values()].filter(r => !isCucina(r) && r.data >= da && r.data <= a).sort((x, y) => y.data.localeCompare(x.data) || y.creato - x.creato); }
 const segScad = on => `<div class="segmented"><a href="#scadenze" class="${on === 's' ? 'on' : ''}">Scadenze</a><a href="#sprechi" class="${on === 'w' ? 'on' : ''}">Sprechi</a></div>`;
+/* il nome del periodo nel riquadro scuro: dicembre, novembre, ultimi 12 mesi, sempre */
+const nomePeriodo = f => { const t = new Date(); return f === 'mese' ? MESI[t.getMonth()] : f === 'scorso' ? MESI[(t.getMonth() + 11) % 12] : f === 'anno' ? 'ultimi 12 mesi' : 'da sempre'; };
+const COLORI_MOTIVO = { 'Scaduto': '#F08A7E', 'In scadenza': '#F4A261', 'Rovinato': '#F2C14E', 'Consumo interno': '#B9C7B4', 'Omaggio': '#9CC3E6' };
+/* SPRECHI (nuovo dalla 1.47.0): un riquadro scuro con il valore perso e la barra per motivo; Registra · Condividi; le righe si toccano */
 routes.sprechi = () => {
-  const list = sprechiPeriodo(SPF);
-  const pezzi = list.filter(perso).reduce((t, r) => t + r.qta, 0);
+  const list = sprechiPeriodo(SPF), persi = list.filter(perso);
   const tot = list.reduce((t, r) => t + (valoreSpreco(r) || 0), 0);
-  const senzaPrezzo = list.filter(r => perso(r) && r.prezzoAcquisto == null).length;
+  const senzaPrezzo = persi.filter(r => r.prezzoAcquisto == null).length;
+  const perMotivo = new Map();
+  for (const r of persi) { const v = valoreSpreco(r); if (v) perMotivo.set(r.motivo, (perMotivo.get(r.motivo) || 0) + v); }
+  const motivi = [...perMotivo.entries()].sort((a, b) => b[1] - a[1]);
+  const colore = m => COLORI_MOTIVO[m] || '#D9D3C7';
   const per = new Map();
-  for (const r of list.filter(perso)) { const e = per.get(r.prodottoId) || { qta: 0, val: 0 }; e.qta += r.qta; e.val += valoreSpreco(r) || 0; per.set(r.prodottoId, e); }
+  for (const r of persi) { const e = per.get(r.prodottoId) || { qta: 0, val: 0 }; e.qta += r.qta; e.val += valoreSpreco(r) || 0; per.set(r.prodottoId, e); }
   const top = [...per.entries()].sort((a, b) => b[1].val - a[1].val || b[1].qta - a[1].qta).slice(0, 5);
-  let html = segScad('w') + `<div class="chips">${PERIODI.map(([k, l]) => `<button class="chip ${SPF === k ? 'on' : ''}" type="button" data-act="sp-periodo" data-f="${k}">${l}</button>`).join('')}</div>
-    <div class="stats" style="grid-template-columns:1fr 1fr"><div class="stat ${pezzi ? 'red' : ''}"><b${totaleQta(list.filter(perso)).includes('kg') ? ' style="font-size:1.35rem"' : ''}>${totaleQta(list.filter(perso))}</b><span>Buttati</span></div>
-      <div class="stat ${tot ? 'red' : ''}"><b style="font-size:1.5rem">${fmtEuro(tot)}</b><span>Valore perso (prezzo d'acquisto)</span></div></div>
-    ${senzaPrezzo ? `<div class="notice"><span>Per ${senzaPrezzo} ${senzaPrezzo === 1 ? 'riga manca' : 'righe manca'} il prezzo d'acquisto: non ${senzaPrezzo === 1 ? 'è contata' : 'sono contate'} nel valore.</span></div>` : ''}
-    <div class="btn-grid" style="grid-template-columns:1fr 1fr"><button class="btn primary" type="button" data-act="spreco-nuovo">Registra uno spreco</button><button class="btn" type="button" data-act="sp-condividi" ${list.length ? '' : 'disabled'}>Condividi</button></div>
-    <div class="faint small" style="text-align:center">Puoi anche scansionare il prodotto da buttare.</div>`;
-  if (top.length > 1) html += `<div class="section-title"><h2>Più buttati</h2></div><div class="list">${top.map(([pid, e]) => { const p = prodotto(pid); return `<div class="item"><div class="main"><div class="name">${esc(p ? p.nome : '?')}</div><div class="sub">${esc(p ? nomeForn(p.fornitoreId) : '')}</div></div><div style="text-align:right;font-weight:700">${fq(p, e.qta)}<div class="faint small">${e.val ? fmtEuro(e.val) : ''}</div></div></div>`; }).join('')}</div>`;
-  html += `<div class="section-title"><h2>Elenco</h2><span class="count">${list.length}</span></div>`;
-  html += list.length ? `<div class="list">${list.map(r => {
+  let html = segScad('w') + `<div class="ct-filtri" role="group" aria-label="Periodo">${PERIODI.map(([k, , c]) => `<button class="ct-chip ${SPF === k ? 'on' : ''}" type="button" data-act="sp-periodo" data-f="${k}" aria-pressed="${SPF === k}">${c}</button>`).join('')}</div>
+    <section class="sp-hero" aria-label="Valore perso">
+      <span class="sp-h-lab">Valore perso · ${esc(nomePeriodo(SPF))}</span>
+      <b class="sp-h-num">${fmtEuro(tot)}</b>
+      <span class="sp-h-sub">${persi.length ? `${totaleQta(persi)} buttati · al prezzo d'acquisto` : 'Niente buttato in questo periodo'}</span>
+      ${tot > 0 ? `<div class="sp-barra" role="img" aria-label="${esc(motivi.map(([m, v]) => `${m} ${Math.round(v / tot * 100)}%`).join(', '))}">${motivi.map(([m, v]) => `<i style="width:${(v / tot * 100).toFixed(1)}%;background:${colore(m)}"></i>`).join('')}</div>
+      <div class="sp-leg">${motivi.map(([m, v]) => `<span><i style="background:${colore(m)}"></i>${esc(m)}</span><b>${fmtEuro(v)}</b>`).join('')}</div>` : ''}
+      ${senzaPrezzo ? `<span class="sp-h-nota">Per ${senzaPrezzo} ${senzaPrezzo === 1 ? 'riga manca' : 'righe manca'} il prezzo d'acquisto: non ${senzaPrezzo === 1 ? 'è contata' : 'sono contate'}.</span>` : ''}
+    </section>
+    <div class="sp-az"><div class="bn-azioni due"><button class="bn-az sp-reg" type="button" data-act="spreco-nuovo">${svgB(ICO_MODI.spreco, 22)}<span>Registra</span></button><button class="bn-az" type="button" data-act="sp-condividi" ${list.length ? '' : 'disabled'}>${svgB(ICO_CONDIVIDI, 22)}<span>Condividi</span></button></div>
+    <div class="faint small" style="text-align:center">Oppure scansiona il prodotto da buttare.</div></div>`;
+  if (top.length > 1) html += `<div class="ct-sez"><span>Più buttati</span></div><div class="bn-lista">${top.map(([pid, e]) => { const p = prodotto(pid); return `<div class="bn-riga sp-fermo"><span class="bn-tx"><span class="bn-nm">${esc(p ? p.nome : '?')}</span><span class="bn-sb">${esc(p ? nomeForn(p.fornitoreId) : '')}</span></span><span class="bn-pr"><b>${e.val ? fmtEuro(e.val) : '–'}</b><time>${fq(p, e.qta)}</time></span></div>`; }).join('')}</div>`;
+  html += `<div class="ct-sez"><span>Elenco</span><b class="ar-n">${list.length}</b></div>`;
+  html += list.length ? `<div class="bn-lista">${list.map(r => {
     const p = prodotto(r.prodottoId), v = valoreSpreco(r);
-    return `<div class="item"><div class="main"><div class="name">${esc(p ? p.nome : 'Prodotto eliminato')}</div>
-      <div class="sub">${fmtDate(r.data)} · ${fq(p, r.qta)} · ${esc(r.motivo)}${r.scadenza ? ' · scadenza ' + fmtDate(r.scadenza) : ''}${p ? ' · ' + esc(nomeForn(p.fornitoreId)) : ''}</div></div>
-      <div style="text-align:right;font-weight:700;white-space:nowrap">${v != null ? fmtEuro(v) : '–'}</div>
-      <button class="btn small" type="button" data-act="spreco-mod" data-id="${esc(r.id)}">Modifica</button></div>`;
+    return `<button class="bn-riga" type="button" data-act="spreco-mod" data-id="${esc(r.id)}"><span class="bn-tx"><span class="bn-nm">${esc(p ? p.nome : 'Prodotto eliminato')}</span>
+      <span class="bn-sb">${fmtDate(r.data).slice(0, 5)} · ${fq(p, r.qta)} · ${esc(r.motivo)}${r.scadenza ? ' · scadenza ' + fmtDate(r.scadenza) : ''}</span></span><span class="bn-pr"><b>${v != null ? fmtEuro(v) : '–'}</b></span></button>`;
   }).join('')}</div>` : `<div class="empty">Nessuno spreco in questo periodo.</div>`;
   return {
-    title: 'Archivio sprechi', html, back: '#scadenze', tab: 'scadenze',
+    title: 'Sprechi', html, back: '#scadenze', tab: 'scadenze',
     onScan: code => { const p = byCode(code); if (p) sprecoModal({ prod: p }); else collegaCodice(code, p2 => sprecoModal({ prod: p2 })); }
   };
 };
@@ -2342,52 +2386,84 @@ function testoOrdine(o) {
   const righe = o.righe.filter(r => r.qta > 0).map(r => { const p = prodotto(r.prodottoId); return isSfuso(p) ? `- ${fmtSacchi(r.qta, p)} ${p.pesoSacco ? 'da ' + fmtSf(p, p.pesoSacco) + ' ' : ''}di ${p.nome}` : aKg(p) ? `- ${fmtNum(r.qta)} kg di ${p.nome}` : `- ${fmtNum(r.qta)} x ${p ? p.nome : '?'}`; });
   return `Buongiorno,\nvorrei ordinare:\n${righe.join('\n')}\n\nGrazie,\n${settings().negozio}`;
 }
+/* ORDINI (nuovo dalla 1.47.0): tre schede Da ordinare · In arrivo · Chiusi; «Aggiungi: cerca o scansiona» come nel Catalogo;
+   l'icona dice come si ordina; le righe In arrivo e Chiusi si toccano (finestra con i comandi). */
+const ICO_INVIA = '<path d="M4 12l16-8-6 16-2.5-6.5z"/>';
+let ORD = { tab: 'da', q: '' };
+const TAB_ORD = [['da', 'Da ordinare'], ['arrivo', 'In arrivo'], ['chiusi', 'Chiusi']];
+const ordiniAperti = () => [...S.ordini.values()].filter(o => o.stato === 'aperto' && o.righe.length).sort((a, b) => nomeForn(a.fornitoreId).localeCompare(nomeForn(b.fornitoreId), 'it'));
+const ordiniChiusi = () => [...S.ordini.values()].filter(o => o.stato === 'chiuso').sort((a, b) => (b.chiuso || '').localeCompare(a.chiuso || '')).slice(0, 20);
+/* il totale sotto un ordine: «10 pz · 3 sacchi · 2 kg» */
+function totaleOrdine(o) {
+  let pz = 0, kg = 0; const sac = new Map();
+  for (const r of o.righe) { const p = prodotto(r.prodottoId), q = +r.qta || 0; if (!q) continue; if (isSfuso(p)) { const n = nomeSacco(p, 2); sac.set(n, (sac.get(n) || 0) + q); } else if (aKg(p)) kg += q; else pz += q; }
+  const out = [];
+  if (pz) out.push(`${fmtNum(pz)} pz`);
+  for (const [n, q] of sac) out.push(`${fmtNum(q)} ${q === 1 ? { sacchi: 'sacco', taniche: 'tanica', dame: 'dama' }[n] || n : n}`);
+  if (kg) out.push(`${fmtNum(r3(kg))} kg`);
+  return out.join(' · ') || 'niente';
+}
+function rigaDaOrdinare(o, r) {
+  const p = prodotto(r.prodottoId), u = ultimoOrdine(r.prodottoId);
+  const tag = p && isSfuso(p) ? `<span class="sc-tg sf">${nomeSacco(p, 2)}${p.pesoSacco ? ' da ' + fmtSf(p, p.pesoSacco) : ''}</span>` : p && aKg(p) ? '<span class="sc-tg sf">kg</span>' : '';
+  const sotto = [p ? 'in negozio ' + fq(p, giacenza(p.id)) : '', u ? `ultima volta ${p && p.sfuso ? fmtSacchi(u.qta, p) : fmtNum(u.qta)} il ${fmtDate(u.data).slice(0, 5)}` : 'mai ordinato'].filter(Boolean).join(' · ');
+  return `<div class="od-riga"><span class="bn-tx"><span class="bn-nm">${esc(p ? p.nome : '?')}${tag}${r.auto ? '<span class="sc-tg fin">sta finendo</span>' : ''}</span><span class="bn-sb">${sotto}</span></span>
+    <span class="od-step"><button type="button" data-act="riga-" data-o="${esc(o.id)}" data-p="${esc(r.prodottoId)}" aria-label="Meno">${svgB('<path d="M5 12h14"/>', 16)}</button><input type="number" inputmode="numeric" min="0" value="${r.qta}" data-riga="${esc(o.id)}|${esc(r.prodottoId)}" aria-label="Quantità di ${esc(p ? p.nome : '')}"><button type="button" data-act="riga+" data-o="${esc(o.id)}" data-p="${esc(r.prodottoId)}" aria-label="Più">${svgB(ICO_PIU, 16)}</button></span>
+    <button class="od-x" type="button" data-act="riga-del" data-o="${esc(o.id)}" data-p="${esc(r.prodottoId)}" aria-label="Togli ${esc(p ? p.nome : '')}">${svgB(ICO_X, 18)}</button></div>`;
+}
+function risultatiOrdine() {
+  const q = ORD.q.trim(); if (!q) return '';
+  const r = cerca(q, { limit: 8 });
+  if (!r.total) return `<div class="empty">Nessun prodotto con «${esc(q)}».</div>`;
+  return `<div class="bn-lista">${r.items.map(p => { const o = ordineAperto(p.fornitoreId), gia = o && o.righe.find(x => x.prodottoId === p.id);
+    return `<button class="bn-riga" type="button" data-act="ord-agg" data-id="${esc(p.id)}"><span class="bn-tx"><span class="bn-nm">${esc(p.nome)}</span><span class="bn-sb">${esc(nomeForn(p.fornitoreId) || 'senza fornitore')} · in negozio ${fq(p, giacenza(p.id))}${gia ? ' · già in ordine: ' + fmtOrd(p, gia.qta) : ''}</span></span><span class="ct-pill">${svgB(ICO_PIU, 16)}1</span></button>`; }).join('')}</div>`;
+}
 function ordiniHTML() {
-  const aperti = [...S.ordini.values()].filter(o => o.stato === 'aperto' && o.righe.length).sort((a, b) => nomeForn(a.fornitoreId).localeCompare(nomeForn(b.fornitoreId), 'it'));
-  const inviati = ordiniInviati();
-  const chiusi = [...S.ordini.values()].filter(o => o.stato === 'chiuso').sort((a, b) => (b.chiuso || '').localeCompare(a.chiuso || '')).slice(0, 10);
-  let html = scanbox('Giro ordini: scansiona quello che sta finendo', 'Ogni scansione aggiunge 1 al prossimo ordine di quel fornitore.', 'ord-cerca');
-  html += `<div class="section-title"><h2>Da ordinare</h2><span class="count">${aperti.length ? aperti.length + ' fornitori' : ''}</span></div>`;
-  if (!aperti.length) html += `<div class="empty">La lista è vuota. Scansiona i prodotti che stanno finendo, anche durante la settimana.</div>`;
-  for (const o of aperti) {
-    const f = fornitore(o.fornitoreId);
-    html += `<section class="supplier"><header><div class="main"><h3>${esc(nomeForn(o.fornitoreId))}</h3><div class="faint">${METODI[(f && f.metodo) || '']}${f && f.note ? ' · ' + esc(f.note) : ''}</div></div>
-      <a class="btn small ghost" href="#fornitore/${encodeURIComponent(o.fornitoreId)}">Contatti</a></header>
-      ${o.righe.map(r => {
-      const p = prodotto(r.prodottoId), u = ultimoOrdine(r.prodottoId);
-      return `<div class="item ord-row"><div class="main"><div class="name">${esc(p ? p.nome : '?')}${p && isSfuso(p) ? ` <span class="tag sfuso">${nomeSacco(p, 2)}${p.pesoSacco ? ' da ' + fmtSf(p, p.pesoSacco) : ''}</span>` : p && aKg(p) ? ' <span class="tag sfuso">kg</span>' : ''}${r.auto ? ' <span class="tag warn">sta finendo</span>' : ''}</div><div class="sub">${u ? `ultima volta ${p && p.sfuso ? fmtSacchi(u.qta, p) : fmtNum(u.qta)} il ${fmtDate(u.data)}` : 'mai ordinato nell\'app'}${p ? ' · in negozio ' + fq(p, giacenza(p.id)) : ''}</div></div>
-        <div class="mini-stepper"><button type="button" data-act="riga-" data-o="${esc(o.id)}" data-p="${esc(r.prodottoId)}" aria-label="Meno">−</button><input type="number" inputmode="numeric" min="0" value="${r.qta}" data-riga="${esc(o.id)}|${esc(r.prodottoId)}" aria-label="Quantità"><button type="button" data-act="riga+" data-o="${esc(o.id)}" data-p="${esc(r.prodottoId)}" aria-label="Più">+</button></div>
-        <button class="btn small ghost" type="button" data-act="riga-del" data-o="${esc(o.id)}" data-p="${esc(r.prodottoId)}" aria-label="Togli">×</button></div>`;
-    }).join('')}
-      <footer><button class="btn primary" type="button" data-act="ord-invia" data-o="${esc(o.id)}">Invia ordine</button></footer></section>`;
-  }
-  if (inviati.length) {
-    html += `<div class="section-title"><h2>In arrivo</h2><span class="count">${inviati.length}</span></div>`;
-    for (const o of inviati) {
-      const tot = o.righe.length, ok = o.righe.filter(r => (r.ricevuto || 0) >= r.qta).length;
-      html += `<section class="supplier"><header><div class="main"><h3>${esc(nomeForn(o.fornitoreId))}</h3><div class="faint">inviato il ${fmtDate(o.inviato)} · arrivati ${ok} su ${tot}</div></div></header>
-        ${o.righe.map(r => { const p = prodotto(r.prodottoId), ric = r.ricevuto || 0; const st = ric >= r.qta ? 'ok' : ric > 0 ? 'warn' : ''; return `<div class="item"><div class="main"><div class="name">${esc(p ? p.nome : '?')}</div></div><span class="progress tag ${st}">${fmtNum(Math.round(ric * 100) / 100)} / ${fmtNum(r.qta)}</span><button class="btn small" type="button" data-act="ord-riga-mod" data-o="${esc(o.id)}" data-p="${esc(r.prodottoId)}">Modifica</button></div>`; }).join('')}
-        <footer><button class="btn" type="button" data-act="ord-riapri" data-o="${esc(o.id)}">Riapri</button><button class="btn" type="button" data-act="ord-chiudi" data-o="${esc(o.id)}">Chiudi ordine</button></footer></section>`;
+  const aperti = ordiniAperti(), inviati = ordiniInviati(), chiusi = ordiniChiusi();
+  const n = { da: aperti.reduce((s, o) => s + o.righe.length, 0), arrivo: inviati.length, chiusi: 0 };
+  let html = `<div class="segmented od-tab">${TAB_ORD.map(([k, l]) => `<button type="button" data-act="ord-tab" data-t="${k}" class="${ORD.tab === k ? 'on' : ''}">${l}${n[k] ? ` <small class="od-n">${n[k]}</small>` : ''}</button>`).join('')}</div>`;
+  if (ORD.tab === 'da') {
+    html += `<div class="ct-sotto"><label class="ct-cerca">${svgB(ICO_PIU, 22)}<input type="search" id="ordQ" placeholder="Aggiungi: cerca o scansiona" value="${esc(ORD.q)}" autocomplete="off" aria-label="Aggiungi un prodotto all'ordine: cerca o scansiona"></label>
+      <div id="ordRis">${risultatiOrdine()}</div>
+      <div class="faint small od-nota">Ogni scansione aggiunge 1 al prossimo ordine del suo fornitore.</div></div>`;
+    if (!aperti.length) html += `<div class="empty">La lista è vuota. Scansiona i prodotti che stanno finendo, anche durante la settimana.</div>`;
+    for (const o of aperti) {
+      const f = fornitore(o.fornitoreId);
+      html += `<section class="od-forn">${testaFornitore(o.fornitoreId, `${METODI[(f && f.metodo) || '']}${f && f.note ? ' · ' + esc(f.note) : ''} · ${o.righe.length === 1 ? '1 prodotto' : o.righe.length + ' prodotti'}`, true)}
+        ${o.righe.map(r => rigaDaOrdinare(o, r)).join('')}
+        <div class="od-piede"><span>${esc(totaleOrdine(o))}</span><button class="bn-pill scuro-v" type="button" data-act="ord-invia" data-o="${esc(o.id)}">${svgB(ICO_INVIA, 18)}Invia</button></div></section>`;
     }
-  }
-  if (chiusi.length) {
-    html += `<div class="section-title"><h2>Ultimi ordini chiusi</h2></div><div class="list">${chiusi.map(o => `<div class="item" style="flex-wrap:wrap"><div class="main" style="flex:1 1 60%"><div class="name">${esc(nomeForn(o.fornitoreId))}</div><div class="sub">inviato ${fmtDate(o.inviato)} · chiuso ${fmtDate(o.chiuso)} · ${o.righe.length} prodotti</div></div>
-      <div class="row" style="gap:6px"><button class="btn small" type="button" data-act="ord-riapri-chiuso" data-o="${esc(o.id)}">Riapri</button><button class="btn small ghost" type="button" data-act="ord-elimina" data-o="${esc(o.id)}" aria-label="Elimina ordine">×</button></div></div>`).join('')}</div>`;
+  } else if (ORD.tab === 'arrivo') {
+    if (!inviati.length) html += `<div class="empty">Nessun ordine in arrivo.</div>`;
+    for (const o of inviati) {
+      const ok = o.righe.filter(r => (r.ricevuto || 0) >= r.qta).length;
+      html += `<section class="od-forn">${testaFornitore(o.fornitoreId, `inviato il ${fmtDate(o.inviato).slice(0, 5)} · arrivati ${ok} su ${o.righe.length}`, true)}
+        ${o.righe.map(r => { const p = prodotto(r.prodottoId); return `<button class="bn-riga" type="button" data-act="ord-riga-mod" data-o="${esc(o.id)}" data-p="${esc(r.prodottoId)}"><span class="bn-tx"><span class="bn-nm">${esc(p ? p.nome : '?')}</span></span>${progressoRiga(r)}${FRECCIA_B}</button>`; }).join('')}
+        <div class="od-piede"><button class="bn-pill" type="button" data-act="ord-riapri" data-o="${esc(o.id)}">Riapri</button><button class="bn-pill scuro-v" type="button" data-act="ord-chiudi" data-o="${esc(o.id)}">Chiudi</button></div></section>`;
+    }
+  } else {
+    html += chiusi.length ? `<div class="ct-sez"><span>Ultimi ordini chiusi</span><b class="ar-n">${chiusi.length}</b></div><div class="bn-lista">${chiusi.map(o => `<button class="bn-riga" type="button" data-act="ord-chiuso" data-o="${esc(o.id)}"><span class="bn-tx"><span class="bn-nm">${esc(nomeForn(o.fornitoreId))}</span><span class="bn-sb">inviato ${fmtDate(o.inviato)} · chiuso ${fmtDate(o.chiuso)} · ${o.righe.length === 1 ? '1 prodotto' : o.righe.length + ' prodotti'}</span></span>${FRECCIA_B}</button>`).join('')}</div>`
+      : `<div class="empty">Nessun ordine chiuso.</div>`;
   }
   return html;
 }
-routes.ordini = () => ({
-  title: 'Ordini', html: ordiniHTML(), back: '#home', tab: 'ordini',
-  mount: b => {
-    if (current.fresh) controlloScorte({ avviso: false }).then(n => { if (n && current.name === 'ordini') render(); });
-    b.addEventListener('change', async e => {
-      const i = e.target.closest('[data-riga]'); if (!i) return;
-      const [oid, pid] = i.dataset.riga.split('|'); const o = S.ordini.get(oid); const v = Math.max(0, parseInt(i.value, 10) || 0);
-      await save('ordini', { ...o, righe: o.righe.map(r => r.prodottoId === pid ? { ...r, qta: v } : r) });
-    });
-  },
-  onScan: code => { const p = byCode(code); if (p) { aggiungiOrdine(p.id).then(() => render()); } else collegaCodice(code, p2 => aggiungiOrdine(p2.id).then(() => render())); }
-});
+routes.ordini = arg => {
+  if (current.fresh) { ORD.tab = TAB_ORD.some(t => t[0] === arg) ? arg : 'da'; ORD.q = ''; }
+  return {
+    title: 'Ordini', html: ordiniHTML(), back: '#home', tab: 'ordini',
+    mount: b => {
+      if (current.fresh) controlloScorte({ avviso: false }).then(n => { if (n && current.name === 'ordini') render(); });
+      b.addEventListener('change', async e => {
+        const i = e.target.closest('[data-riga]'); if (!i) return;
+        const [oid, pid] = i.dataset.riga.split('|'); const o = S.ordini.get(oid); const v = Math.max(0, parseInt(i.value, 10) || 0);
+        await save('ordini', { ...o, righe: o.righe.map(r => r.prodottoId === pid ? { ...r, qta: v } : r) });
+      });
+      const q = b.querySelector('#ordQ');
+      if (q) q.addEventListener('input', () => { ORD.q = q.value; b.querySelector('#ordRis').innerHTML = risultatiOrdine(); });
+    },
+    onScan: code => { const p = byCode(code); if (p) { aggiungiOrdine(p.id).then(() => render()); } else collegaCodice(code, p2 => aggiungiOrdine(p2.id).then(() => render())); }
+  };
+};
 function inviaOrdineModal(o) {
   const f = fornitore(o.fornitoreId) || {};
   const tel = normTel(f.telefono);
@@ -2396,11 +2472,12 @@ function inviaOrdineModal(o) {
     <label class="field">Testo dell'ordine <span class="hint">puoi modificarlo prima di inviare</span><textarea id="ordTxt">${esc(testo)}</textarea></label>
     ${!tel && !f.email && !f.sito ? `<div class="notice"><span>Per questo fornitore non ci sono contatti. <a href="#fornitore/${encodeURIComponent(o.fornitoreId)}">Aggiungili</a>, oppure usa Condividi.</span></div>` : ''}
     <div class="stack">
-      ${tel ? `<button class="btn primary block" type="button" data-x="wa">Apri WhatsApp</button>` : ''}
-      ${f.email ? `<button class="btn ${tel ? '' : 'primary'} block" type="button" data-x="mail">Apri email</button>` : ''}
-      ${f.sito ? `<button class="btn block" type="button" data-x="sito">Apri il sito del fornitore</button>` : ''}
-      <div class="btn-grid" style="grid-template-columns:1fr 1fr"><button class="btn" type="button" data-x="copia">Copia testo</button><button class="btn" type="button" data-x="share">Condividi</button></div>
-      <button class="btn block" type="button" data-x="fatto" style="border-color:var(--accent);color:var(--accent)">Segna come inviato</button>
+      ${tel ? `<button class="btn primary block" type="button" data-x="wa">WhatsApp</button>` : ''}
+      ${f.email ? `<button class="btn ${tel ? '' : 'primary'} block" type="button" data-x="mail">Email</button>` : ''}
+      ${f.sito ? `<button class="btn block" type="button" data-x="sito">Sito</button>` : ''}
+      <div class="btn-grid" style="grid-template-columns:1fr 1fr"><button class="btn" type="button" data-x="copia">Copia</button><button class="btn" type="button" data-x="share">Condividi</button></div>
+      <button class="btn block" type="button" data-x="fatto" style="border-color:var(--accent);color:var(--accent)">Inviato</button>
+      <div class="faint small" style="text-align:center">Dopo averlo mandato tocca «Inviato»: l'ordine passa in «In arrivo».</div>
     </div>`, b => {
     const txt = () => b.querySelector('#ordTxt').value;
     const on = (k, fn) => { const el = b.querySelector(`[data-x=${k}]`); if (el) el.onclick = fn; };
@@ -6251,7 +6328,7 @@ A['qta-'] = () => { CS.qta = String(Math.max(1, (parseInt(CS.qta, 10) || 1) - 1)
 A['qta+'] = () => { CS.qta = String((parseInt(CS.qta, 10) || 0) + 1); render(); };
 A['lotto-annulla'] = el => annullaLotto(el.dataset.id);
 /* scadenze */
-A['sz-filtro'] = el => { SZ.filtro = el.dataset.f; render(); };
+A['sz-filtro'] = el => { SZ.filtro = el.dataset.f; SZ.q = ''; render(); };   // un filtro toglie la ricerca (dalla 1.47.0)
 async function condividiTesto(t, cosa) {
   if (navigator.share) {
     try { await navigator.share({ text: t }); return; }
@@ -6284,13 +6361,23 @@ A['lot-modifica'] = el => {
   const l = S.lotti.get(el.dataset.id); if (!l) return;
   const p = prodotto(l.prodottoId);
   const [y, m, d] = (l.scadenza || '--').split('-');
+  /* dalla 1.47.0 le righe non hanno pulsanti: qui ci sono Esaurito, Buttato e, per le righe di oggi, Togli ed Etichette */
+  const diOggi = l.arrivo === todayISO() && ['arrivo', 'inventario'].includes(l.origine || 'arrivo');
+  const eti = diOggi && p && !p.sfuso && (codiceNegozio(p) || !(p.codici || []).length);
   openModal(`${mhead('Modifica')}<div class="faint">${esc(p ? p.nome : '')}${l.arrivo ? ' · arrivato ' + fmtDate(l.arrivo) : ''}</div>
     ${isSfuso(p) ? `<label class="field">${inLitri(p) ? 'Litri' : 'Kg'} in negozio <span class="hint">con la virgola, es. 2,5</span><input type="text" inputmode="decimal" id="mQ" value="${fmtNum(r3(l.quantita))}"></label>` : `<label class="field">Quantità in negozio<input type="number" inputmode="numeric" id="mQ" value="${l.quantita}" min="1"></label>`}
     <label class="field">Scadenza <span class="hint">6 cifre, es. 280527 · 4 cifre = solo mese e anno</span><input type="text" inputmode="numeric" id="mS" value="${l.scadenza ? d + m + y.slice(2) : ''}" ${l.scadenza ? '' : 'disabled'}></label>
     <div class="date-preview" id="mPrev"></div>
     <label class="check"><input type="checkbox" id="mSenza" ${l.scadenza ? '' : 'checked'}> Senza scadenza</label>
     <button class="btn primary block" type="button" id="mOk">Salva</button>
-    <button class="btn danger block" type="button" id="mDel">Elimina questa riga</button>`, b => {
+    ${l.stato === 'attivo' || eti ? `<div class="imp-azioni" style="margin-top:0">${l.stato === 'attivo' ? '<button class="imp-pill" type="button" id="mEsa">Esaurito</button><button class="imp-pill danger" type="button" id="mBut">Buttato</button>' : ''}${eti ? '<button class="imp-pill" type="button" id="mEti">Etichette</button>' : ''}</div>` : ''}
+    <button class="btn danger block" type="button" id="mDel">${diOggi ? 'Togli' : 'Elimina'}</button>
+    ${diOggi ? `<div class="faint small" style="text-align:center">Togli: la riga sparisce come se non fosse ${l.origine === 'inventario' ? 'stata contata' : 'arrivata'}. Non conta come spreco.</div>` : ''}`, b => {
+    const pid = l.id;
+    const esa = b.querySelector('#mEsa'), but = b.querySelector('#mBut'), et = b.querySelector('#mEti');
+    if (esa) esa.onclick = () => { closeModal(); A['lot-esaurito']({ dataset: { id: pid } }); };
+    if (but) but.onclick = () => { const x = S.lotti.get(pid); if (x) sprecoModal({ lot: x }); };
+    if (et) et.onclick = () => { closeModal(); A['lot-etichette']({ dataset: { id: pid } }); };
     const iS = b.querySelector('#mS'), cb = b.querySelector('#mSenza'), pv = b.querySelector('#mPrev');
     const prev = () => { if (cb.checked) { pv.textContent = ''; return; } const r = parseScadenza(iS.value); pv.textContent = r ? fmtDateLong(r.iso) + ' · ' + relDays(daysUntil(r.iso)) : (iS.value.replace(/\D/g, '').length >= 4 ? 'Data non valida' : ''); pv.classList.toggle('err', !r); };
     iS.addEventListener('input', prev); iS.addEventListener('focus', () => iS.select());
@@ -6310,7 +6397,7 @@ A['lot-modifica'] = el => {
       if (q !== l.quantita) extra.sacchi = null;
       await save('lotti', { ...l, ...extra, quantita: q, scadenza: scad }); closeModal(); toast('Modificato'); render();
     };
-    b.querySelector('#mDel').onclick = async () => { closeModal(); if (await confirmBox('Elimino questa riga? Non conta come spreco.', { ok: 'Elimina', danger: true })) annullaLotto(l.id); };
+    b.querySelector('#mDel').onclick = async () => { closeModal(); if (diOggi || await confirmBox('Elimino questa riga? Non conta come spreco.', { ok: 'Elimina', danger: true })) annullaLotto(l.id); };
   });
 };
 /* ordini già inviati e chiusi */
@@ -6323,7 +6410,7 @@ A['ord-riga-mod'] = el => {
       <label class="field">Ordinati<input type="number" inputmode="numeric" id="oQ" min="0" value="${r.qta}"></label>
       <label class="field">Arrivati<input type="number" inputmode="numeric" id="oR" min="0" value="${r.ricevuto || 0}"></label></div>
     <button class="btn primary block" type="button" id="oOk">Salva</button>
-    <button class="btn danger block" type="button" id="oDel">Togli dall'ordine</button>`, b => {
+    <button class="btn danger block" type="button" id="oDel">Togli</button>`, b => {
     b.querySelector('#oOk').onclick = async () => {
       const q = Math.max(0, parseInt(b.querySelector('#oQ').value, 10) || 0), ric = Math.max(0, parseInt(b.querySelector('#oR').value, 10) || 0);
       await save('ordini', { ...o, righe: o.righe.map(x => x.prodottoId === r.prodottoId ? { ...x, qta: q, ricevuto: ric } : x) }); closeModal(); toast('Modificato'); render();
@@ -6356,7 +6443,7 @@ A['spreco-mod'] = el => {
     <div class="field" style="font-weight:600">Perché<div class="chips" id="eMot">${MOTIVI.map(x => `<button type="button" class="chip ${(standard ? x === motivo : x === 'Altro') ? 'on' : ''}" data-m="${x}">${x}</button>`).join('')}</div>
       <input type="text" id="eAltro" value="${standard ? '' : esc(motivo)}" placeholder="Scrivi il motivo" ${standard ? 'hidden' : ''}></div>
     <button class="btn primary block" type="button" id="eOk">Salva</button>
-    <button class="btn danger block" type="button" id="eDel">Annulla lo spreco</button>`, b => {
+    <button class="btn danger block" type="button" id="eDel">Elimina</button>`, b => {
     let scelto = standard ? motivo : 'Altro';
     const altro = b.querySelector('#eAltro');
     $$('#eMot [data-m]', b).forEach(c => c.onclick = () => { scelto = c.dataset.m; $$('#eMot [data-m]', b).forEach(x => x.classList.toggle('on', x === c)); altro.hidden = scelto !== 'Altro'; });
@@ -6367,7 +6454,7 @@ A['spreco-mod'] = el => {
       await save('sprechi', { ...r, qta: q, data: dt.iso, motivo: scelto === 'Altro' ? (altro.value.trim() || 'Altro') : scelto });
       closeModal(); toast('Modificato'); render();
     };
-    b.querySelector('#eDel').onclick = async () => { closeModal(); if (await confirmBox('Annullo questo spreco? Se veniva da una scadenza, il prodotto torna in elenco.', { ok: 'Annulla lo spreco' })) annullaSpreco(r.id); };
+    b.querySelector('#eDel').onclick = async () => { closeModal(); if (await confirmBox('Elimino questo spreco? Se veniva da una scadenza, il prodotto torna in elenco.', { ok: 'Elimina', danger: true })) annullaSpreco(r.id); };
   });
 };
 /* sprechi */
@@ -6377,6 +6464,20 @@ A['spreco-annulla'] = async el => { if (await confirmBox('Annullo questo spreco?
 A['sp-condividi'] = () => condividiTesto(testoSprechi(), 'Elenco');
 /* ordini */
 A['ord-cerca'] = () => pickerModal({ title: 'Aggiungi all\'ordine', onPick: async p => { await aggiungiOrdine(p.id); render(); } });
+/* dalla 1.47.0: schede degli Ordini, «Aggiungi: cerca o scansiona», ordini chiusi in una finestra, In arrivo in Arrivi */
+A['ord-tab'] = el => { const t = el.dataset.t; if (ORD.tab === t) return; ORD.tab = t; ORD.q = ''; NAV.sost = true; location.replace(t === 'da' ? '#ordini' : '#ordini/' + t); };
+A['ord-agg'] = async el => { await aggiungiOrdine(el.dataset.id); ORD.q = ''; render(); };
+A['ord-chiuso'] = el => {
+  const o = S.ordini.get(el.dataset.o); if (!o) return;
+  openModal(`${mhead(nomeForn(o.fornitoreId))}<div class="faint">inviato ${fmtDate(o.inviato)} · chiuso ${fmtDate(o.chiuso)}</div>
+    <div class="bn-lista">${o.righe.map(r => { const p = prodotto(r.prodottoId); return `<div class="bn-riga sp-fermo"><span class="bn-tx"><span class="bn-nm">${esc(p ? p.nome : '?')}</span></span>${progressoRiga(r)}</div>`; }).join('')}</div>
+    <div class="imp-azioni"><button class="imp-pill" type="button" id="ocRiapri">Riapri</button><button class="imp-pill danger" type="button" id="ocDel">Elimina</button></div>
+    <div class="faint small" style="text-align:center">Riapri: l'ordine torna in «In arrivo».</div>`, b => {
+    b.querySelector('#ocRiapri').onclick = async () => { closeModal(); await save('ordini', { ...o, stato: 'inviato', chiuso: null }); toast('Ordine di nuovo in «In arrivo»'); render(); };
+    b.querySelector('#ocDel').onclick = async () => { closeModal(); if (await confirmBox(`Elimino l'ordine a ${nomeForn(o.fornitoreId)}?`, { ok: 'Elimina', danger: true })) { await remove('ordini', o.id); toast('Ordine eliminato'); render(); } };
+  });
+};
+A['ar-apri'] = el => { const p = prodotto(el.dataset.id); if (!p) return; if (soloUscite(p)) { avvisoSoloUscite(p); return; } CS = caricoPer(p, 'arrivo'); render(); window.scrollTo(0, 0); };
 const cambiaRiga = async (el, fn) => {
   const o = S.ordini.get(el.dataset.o); if (!o) return;
   const righe = o.righe.map(r => r.prodottoId === el.dataset.p ? fn(r) : r).filter(Boolean);
