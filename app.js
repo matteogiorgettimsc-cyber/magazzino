@@ -3,7 +3,7 @@
 (function () {
 'use strict';
 
-const VERSIONE = '1.45.0';
+const VERSIONE = '1.46.0';
 
 /* =========================================================
    Utilità
@@ -584,7 +584,7 @@ function onScan(code) {
   $('#toast').hidden = true;
   ultimoCodice = code;
   beep();
-  if (codiceTessera(code) && current.name !== 'impostazioni') {   // tessera dell'app clienti (dalla 1.34.0): vale solo al Banco
+  if (codiceTessera(code) && current.name !== 'impostazioni' && current.name !== 'regole') {   // tessera dell'app clienti (dalla 1.34.0): vale solo al Banco (e nelle Regole dei punti, per le tessere di prova)
     if (current.name !== 'banco') { toast('È una tessera cliente: si scansiona al Banco, in Vendita'); return; }
     if (modal.open && modalScan && modalScan.accettaTessera) { modalScan(code); return; }
     if (modal.open) closeModal();
@@ -5242,6 +5242,9 @@ const SPESA_MS = 5 * 60 * 1000;
 const codiceTessera = c => { const x = String(c || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); return /^LSS[A-Z0-9]{8}$/.test(x) ? x : null; };
 const leggibileTessera = c => c.replace(/^LSS(.{4})(.{4})$/, 'LSS $1 $2');
 const confTessere = () => S.meta.settings || {};
+/* tessere di prova (dalla 1.46.0): prendono i punti da subito, anche prima della partenza; le sceglie il negozio nelle Regole dei punti */
+const provaTessera = codice => !!codice && (confTessere().tessereProva || []).includes(codice);
+const testoPartenza = () => { const d = Punti.partenza(); return d ? (d.slice(8) === '01' ? '1° ' + MESI[+d.slice(5, 7) - 1] : fmtDate(d)) : ''; };
 function eBottega(p) { const f = p && S.fornitori.get(p.fornitoreId); return !!f && (RE_NOSTRA.test(f.nome || '') || f.metodo === 'interno'); }
 /* la vendita appartiene alla spesa aperta (e la tiene viva altri 5 minuti) */
 function spesaPerVendita() {
@@ -5268,6 +5271,8 @@ const euroTondi = cent => fmtEuro(cent / 100).replace(',00', '');
 /* il premio di una riga, scritto per chi è in cassa */
 function premioRiga(v) {
   if (!v.spesa || v.tipo !== 'vendita') return '';
+  const cod = v.tessera || (S.meta.spesaCliente && S.meta.spesaCliente.id === v.spesa ? S.meta.spesaCliente.codice : null);
+  if (!Punti.attiva(v.data, provaTessera(cod))) return ` <span class="premio no">punti dal ${esc(testoPartenza())}</span>`;   // prima della partenza (dalla 1.46.0)
   const r = rigaPunti(v), cat = Punti.categoria(r, v.data, Punti.regoleAl(inizioSpesa(venditeSpesa(v.spesa)))), x = cat.ppe;
   const t = ['×' + x + ({ ultimi: ' ultimi giorni', salvali: ' Salvali tu', bottega: ' bottega', tutti: '' })[cat.tipo]];
   if (r.prodottoSettimana) t.push('prodotto della settimana');
@@ -5297,7 +5302,7 @@ async function caricaScheda(id, codice) {
     const d = await chiamaFs('/clienti/' + codice, null, 'GET');
     const lista = d ? ((await chiamaFs('/clienti/' + codice + '/spese?pageSize=300', null, 'GET')) || {}).documents || [] : [];
     const doc = d ? daFsObj(d.fields) : {};
-    const cliente = { iscrittoIl: doc.iscrittoIl || null, amiche: doc.amiche || [], spese: lista.map(x => daFsObj(x.fields)) };
+    const cliente = { iscrittoIl: doc.iscrittoIl || null, amiche: doc.amiche || [], spese: lista.map(x => daFsObj(x.fields)), prova: provaTessera(codice) };
     const oggi = todayISO(), m = Punti.mese(cliente, oggi);
     scheda = { nuova: !d, nelBarattolo: m.nelBarattolo, buoni: Punti.buoni(cliente, oggi).filter(b => b.stato === 'da usare') };
   } catch (e) { stato = 'errore'; console.warn('scheda cliente', e); }
@@ -5314,9 +5319,9 @@ async function chiudiSpesa(motivo = 'fine') {
   // il buono e la tessera restano scritti sulle righe: servono per ricalcolare la spesa se poi si corregge
   const daSegnare = vs.filter(v => (v.buonoSpesa || null) !== (s.buono || null) || v.tessera !== s.codice);
   if (daSegnare.length) await saveMany('vendite', daSegnare.map(v => ({ ...v, tessera: s.codice, buonoSpesa: s.buono || null })));
-  const c = Punti.puntiSpesa({ data: s.data, quando: inizioSpesa(vs), righe: vs.map(rigaPunti), buonoUsato: s.buono || null });
+  const c = Punti.puntiSpesa({ data: s.data, quando: inizioSpesa(vs), righe: vs.map(rigaPunti), buonoUsato: s.buono || null }, provaTessera(s.codice));
   await segnaSpesaCliente(s.id, s.codice, s.data);
-  toast(`${motivo === 'tempo' ? 'Spesa chiusa dopo 5 minuti senza scansioni' : 'Spesa chiusa'}: ${c.punti} punti alla tessera ${leggibileTessera(s.codice)}`, { ms: 6000 });
+  toast(`${motivo === 'tempo' ? 'Spesa chiusa dopo 5 minuti senza scansioni' : 'Spesa chiusa'}: ${c.attesa ? `tessera ${leggibileTessera(s.codice)}, i punti partono il ${testoPartenza()}` : `${c.punti} punti alla tessera ${leggibileTessera(s.codice)}`}`, { ms: 6000 });
   if (current.name === 'banco') render();
 }
 /* una spesa chiusa da mandare (o rimandare ricalcolata): una voce sola per spesa, l'ultima vince */
@@ -5378,7 +5383,7 @@ async function rimandaSpesa({ codice, id, data }) {
   if (!vs.length) { await chiamaFs('/clienti/' + codice + '/spese/' + id, null, 'DELETE'); await segnaSchedaCambiata(codice); return; }
   const buono = (vs.find(v => v.buonoSpesa) || {}).buonoSpesa || null;
   const spesa = { id, data: vs[0].data || data, quando: inizioSpesa(vs), righe: vs.map(rigaPunti), buonoUsato: buono };
-  const c = Punti.puntiSpesa(spesa);
+  const c = Punti.puntiSpesa(spesa, provaTessera(codice));
   await scriviSpesaCliente({ codice, spesa: { ...spesa, punti: c.punti, totaleCent: c.totaleCent, chiusa: new Date().toISOString(), dispositivo: S.meta.syncDev || '' } });
 }
 async function scriviSpesaCliente({ codice, spesa }) {
@@ -5407,11 +5412,13 @@ async function scriviSpesaCliente({ codice, spesa }) {
 /* la spesa aperta, in cima al Banco, con le sue righe; l'ultimo prodotto con − e + (dalla 1.42.0) */
 function cartaSpesa(ultimoId = null) {
   const s = S.meta.spesaCliente; if (!s) return '';
-  const vs = venditeSpesa(s.id), c = Punti.puntiSpesa({ data: s.data, quando: inizioSpesa(vs), righe: vs.map(rigaPunti), buonoUsato: s.buono }), R = Punti.REGOLE;
+  const vs = venditeSpesa(s.id), prova = provaTessera(s.codice), c = Punti.puntiSpesa({ data: s.data, quando: inizioSpesa(vs), righe: vs.map(rigaPunti), buonoUsato: s.buono }, prova), R = Punti.REGOLE;
   const sch = s.scheda, buoni = sch ? sch.buoni : [];
   const info = s.stato === 'carico' ? 'Leggo la scheda del cliente…' : s.stato === 'scollegato' ? 'Dispositivo non collegato: i punti partono quando lo colleghi'
     : s.stato === 'errore' ? 'Scheda non letta (internet?): i punti si scrivono lo stesso' : sch.nuova ? 'Tessera nuova: la scheda si crea con questa spesa'
     : `Nel barattolo ${sch.nelBarattolo} punti`;
+  const partenza = c.attesa ? `<div class="bn-sp-nota"><b>I punti partono il ${esc(testoPartenza())}</b>: questa spesa si registra, ma dà 0 punti.</div>`
+    : prova && !Punti.attiva(s.data, false) ? '<div class="bn-sp-nota"><b>Tessera di prova</b>: prende i punti da subito.</div>' : '';   // dalla 1.46.0
   const valB = b => euroTondi((b && b.valoreCent) || R.valoreBuonoCent);
   const buono = s.buono ? `<div class="bn-buono usato"><span><b>Buono da ${valB(buoni.find(b => b.id === s.buono))} usato</b>: batti lo sconto in cassa. In questa spesa si tolgono ${R.puntiTolti} punti.</span><button class="bn-pill" type="button" data-act="spesa-buono-togli">Togli</button></div>`
     : buoni.length ? (c.totaleCent >= R.spesaMinimaBuonoCent ? `<div class="bn-buono"><span><b>Buono da ${valB(buoni[0])}</b> da usare: la spesa supera ${euroTondi(R.spesaMinimaBuonoCent)}${buoni.length > 1 ? ` (ne ha ${buoni.length})` : ''}</span><button class="bn-pill scuro" type="button" data-act="spesa-buono">Buono</button></div>`
@@ -5420,7 +5427,7 @@ function cartaSpesa(ultimoId = null) {
   return `<section class="bn-spesa" aria-label="Spesa del cliente">
     <div class="bn-sp-testa"><span class="bn-sp-ico">${svgB(ICO_TESSERA, 22)}</span><span class="bn-tx"><span class="bn-lab">Spesa con la tessera</span><span class="bn-sp-cod">${esc(leggibileTessera(s.codice))}</span></span><span class="bn-sp-punti"><b>${c.punti}</b><span>punti</span></span></div>
     <div class="bn-sp-info"><b>${vs.length === 1 ? '1 riga' : vs.length + ' righe'} · ${fmtEuro(c.totaleCent / 100)}</b> <span>${esc(info)}</span></div>
-    ${buono}
+    ${partenza}${buono}
     ${righe ? `<div class="bn-sp-righe">${righe}</div>` : '<div class="bn-sp-vuota">Scansiona i prodotti del cliente.</div>'}
     <div class="bn-sp-fine"><button class="bn-chiudi" type="button" data-act="spesa-fine">${svgB(ICO_OK, 22)}Chiudi</button><div class="bn-sp-nota">Si chiude da sola con un'altra tessera o dopo 5 minuti senza scansioni.</div></div></section>`;
 }
@@ -5429,7 +5436,7 @@ function datiSpesaChiusa(vs) {
   const ord = [...vs].sort((a, b) => b.creato - a.creato), valide = vs.filter(v => v.tipo === 'vendita' && v.qta > 0);
   const buono = (vs.find(v => v.buonoSpesa) || {}).buonoSpesa || null, cod = (vs.find(v => v.tessera) || {}).tessera;
   const tot = vs.reduce((t, v) => t + (importo(v) || 0), 0), inizio = Math.min(...vs.map(v => v.creato));
-  const c = Punti.puntiSpesa({ data: vs[0].data, quando: inizio, righe: valide.map(rigaPunti), buonoUsato: buono });
+  const c = Punti.puntiSpesa({ data: vs[0].data, quando: inizio, righe: valide.map(rigaPunti), buonoUsato: buono }, provaTessera(cod));
   return { ord, valide, buono, cod, c, tot, inizio };
 }
 /* la spesa appena chiusa, in alto al Banco finché non si scansiona il prodotto dopo (dalla 1.35.1) */
@@ -5561,15 +5568,15 @@ A['foto-togli'] = async el => {
    solo l'impronta SHA-256 con il sale). Ogni cambio è una versione in regole/punti con l'ora d'inizio: vale da subito,
    e le spese già fatte restano con le regole di prima (punti.js). Le leggono il Magazzino e l'app clienti. */
 let regoleLette = 0, REG_SBLOCCO = 0, pinSbagliati = 0, pinFermoFino = 0;
-function applicaRegole() { Punti.impostaRegole((S.meta.regolePunti || {}).versioni || []); }
+function applicaRegole() { const r = S.meta.regolePunti || {}; Punti.impostaRegole(r.versioni || []); Punti.impostaAvvio(r.avvio); }   // avvio: dalla 1.46.0
 async function caricaRegole(forza = false) {
   if (!syncAttiva() || (!forza && Date.now() - regoleLette < 300000)) return;
   regoleLette = Date.now();
   try {
-    const d = await chiamaFs('/regole/punti', null, 'GET');
-    const versioni = d ? (daFsObj(d.fields).versioni || []) : [];
-    if (JSON.stringify(versioni) !== JSON.stringify((S.meta.regolePunti || {}).versioni || [])) {
-      await setMeta('regolePunti', { versioni, letto: Date.now() }); applicaRegole(); aggiornaVista();
+    const d = await chiamaFs('/regole/punti', null, 'GET'), f = d ? daFsObj(d.fields) : {};
+    const versioni = f.versioni || [], avvio = f.avvio || null, prima = S.meta.regolePunti || {};
+    if (JSON.stringify([versioni, avvio]) !== JSON.stringify([prima.versioni || [], prima.avvio || null])) {
+      await setMeta('regolePunti', { versioni, avvio, letto: Date.now() }); applicaRegole(); aggiornaVista();
     }
   } catch (e) { regoleLette = 0; console.warn('regole dei punti', e); }
 }
@@ -5598,7 +5605,7 @@ routes.regole = () => {
   const R = Punti.REGOLE, m = id => R.missioni.find(x => x.id === id), L = Punti.LIMITI;
   const n = (id, et, val, lim, { suff = '', step = 1, nota = '' } = {}) => `<label class="field">${et}<span style="display:flex;gap:8px;align-items:center"><input type="number" inputmode="decimal" id="${id}" value="${val}" min="${lim[0]}" max="${lim[1]}" step="${step}" style="max-width:130px">${suff ? `<span class="faint">${suff}</span>` : ''}</span>${nota ? `<span class="hint">${nota}</span>` : ''}</label>`;
   const vers = Punti.versioni().slice().reverse(), doc = ((S.meta.regolePunti || {}).versioni || []).slice().reverse();
-  return { title: titolo, back: '#impostazioni', html: `
+  return { title: titolo, back: '#impostazioni', onScan: aggiungiProva, html: `${cartaPartenza()}
     <div class="notice"><span class="spacer">Ogni cambio vale <b>da subito</b>, per le spese da adesso. Le spese già fatte restano con le regole di prima. L'app dei clienti lo vede entro un minuto.</span></div>
     <div class="card"><h2>Punti per ogni euro</h2>
       ${n('rTutti', 'Tutti i prodotti', R.ppe.tutti, L['ppe.tutti'])}${n('rBott', 'Fatto in bottega (fornitore «Nostra produzione»)', R.ppe.bottega, L['ppe.bottega'])}
@@ -5627,6 +5634,71 @@ routes.regole = () => {
       <button class="btn block" type="button" data-act="regole-pin">PIN</button></div>
     <div class="card"><h2>Cambi fatti</h2>${vers.length ? `<div class="list">${vers.map((v, i) => `<div class="item"><div class="main"><div class="name">${esc(dataOra(v.dal))}</div><div class="sub">${esc((doc[i] && doc[i].nota) || '')}${doc[i] && doc[i].dispositivo ? ' · ' + esc(doc[i].dispositivo) : ''}</div></div></div>`).join('')}</div>` : '<div class="faint small">Nessun cambio: sono le regole di partenza.</div>'}</div>` };
 };
+/* PARTENZA DEI PUNTI (dalla 1.46.0): prima di quel giorno le tessere non prendono punti (punti.js), tranne le tessere di prova.
+   Il giorno sta in regole/punti → avvio.dal (lo leggono anche le app); le tessere di prova nelle impostazioni del negozio
+   (tessereProva) e nella scheda della tessera (prova: true), così l'app del cliente lo sa senza vedere gli altri codici.
+   Passato il giorno di partenza il riquadro non c'è più. */
+function cartaPartenza() {
+  const dal = Punti.partenza();
+  if (!dal || todayISO() >= dal) return '';
+  const lista = confTessere().tessereProva || [];
+  return `<div class="card"><h2>Partenza dei punti</h2>
+    <p class="muted small">Fino al ${esc(testoPartenza())} le spese con la tessera si registrano ma danno 0 punti e non contano per le missioni. Il benvenuto e «Porta un'amica» arrivano il ${esc(testoPartenza())}. Le tessere di prova prendono i punti da subito. Dal ${esc(testoPartenza())} questo riquadro sparisce.</p>
+    <label class="field">I punti partono il<input type="date" id="rPartenza" value="${esc(dal)}" min="${todayISO()}"></label>
+    <button class="btn block" type="button" data-act="avvio-salva">Salva</button>
+    <h3 style="margin:14px 0 4px">Tessere di prova</h3>
+    ${lista.length ? `<div class="list">${lista.map(c => `<div class="item"><div class="main"><div class="name mono">${esc(leggibileTessera(c))}</div><div class="sub">punti da subito</div></div><button class="btn small" type="button" data-act="avvio-togli" data-c="${esc(c)}">Togli</button></div>`).join('')}</div>` : '<div class="faint small">Nessuna: scansiona una tessera o tocca «Aggiungi».</div>'}
+    <button class="btn block" type="button" data-act="avvio-aggiungi">Aggiungi</button></div>`;
+}
+const regoleAperte = () => { if (Date.now() > REG_SBLOCCO) { toast('Riapri le regole con il PIN', { err: true }); vai('#impostazioni'); return false; } return true; };
+/* segna (o toglie) «prova» nella scheda della tessera; false se la tessera non c'è */
+async function scriviProvaScheda(codice, prova) {
+  if (!await chiamaFs('/clienti/' + codice, null, 'GET')) return false;
+  await chiamaFs('/clienti/' + codice + '?updateMask.fieldPaths=prova&currentDocument.exists=true', { fields: fsObj({ prova }) }, 'PATCH');
+  await segnaSchedaCambiata(codice);   // l'app del cliente rilegge la scheda
+  return true;
+}
+async function aggiungiProva(testo) {
+  if (!regoleAperte()) return;
+  const cod = codiceTessera(testo);
+  if (!cod) { toast('Non è una tessera: il codice è LSS e 8 tra lettere e numeri', { err: true }); return; }
+  const lista = confTessere().tessereProva || [];
+  if (lista.includes(cod)) { toast('È già una tessera di prova'); return; }
+  try {
+    if (!await scriviProvaScheda(cod, true)) { toast(`Tessera ${leggibileTessera(cod)} non trovata: deve essere già iscritta`, { err: true }); return; }
+  } catch (e) { toast('Tessera non aggiunta: ' + e.message, { err: true }); return; }
+  await setMeta('settings', { ...(S.meta.settings || {}), tessereProva: [...lista, cod] });
+  toast(`Tessera di prova: ${leggibileTessera(cod)}`); render();
+}
+A['avvio-aggiungi'] = () => {
+  if (!regoleAperte()) return;
+  openModal(`${mhead('Tessera di prova')}<form id="fProva" class="stack"><label class="field">Codice della tessera<input id="provaCod" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="LSS XXXX XXXX" required></label>
+    <div class="faint small">Oppure scansiona la tessera adesso.</div><button class="btn primary block" type="submit">Aggiungi</button></form>`, b => {
+    const i = b.querySelector('#provaCod'); i.focus();
+    b.querySelector('#fProva').onsubmit = e => { e.preventDefault(); const v = i.value; closeModal(); aggiungiProva(v); };
+  }, { onScan: Object.assign(code => { closeModal(); aggiungiProva(code); }, { accettaTessera: true }) });
+};
+A['avvio-togli'] = async el => {
+  if (!regoleAperte()) return;
+  const cod = el.dataset.c;
+  if (!await confirmBox(`Tolgo la tessera ${leggibileTessera(cod)} dalle prove? Fino alla partenza non prenderà più punti.`, { ok: 'Togli', danger: true })) return;
+  try { await scriviProvaScheda(cod, false); } catch (e) { toast('Tessera non tolta: ' + e.message, { err: true }); return; }   // tessera che non c'è più: si toglie solo dall'elenco
+  await setMeta('settings', { ...(S.meta.settings || {}), tessereProva: (confTessere().tessereProva || []).filter(x => x !== cod) });
+  toast('Tolta dalle prove'); render();
+};
+A['avvio-salva'] = async () => {
+  if (!regoleAperte()) return;
+  const v = ($('#rPartenza') || {}).value || '';
+  if (v && !/^\d{4}-\d{2}-\d{2}$/.test(v)) return toast('Scrivi una data', { err: true });
+  if (v === Punti.partenza()) return toast('Nessun cambio da salvare');
+  const testo = v ? `I punti partono il ${fmtDate(v)}.` : 'I punti partono da subito, per tutti.';
+  if (!await confirmBox(testo + (v && v <= todayISO() ? ' È oggi o prima: da adesso tutte le tessere prendono i punti.' : ''), { ok: 'Salva', title: 'Cambiare la partenza?' })) return;
+  try {
+    await chiamaFs('/regole/punti?updateMask.fieldPaths=avvio&updateMask.fieldPaths=aggiornato', { fields: fsObj({ avvio: { dal: v }, aggiornato: new Date().toISOString() }) }, 'PATCH');
+    await setMeta('regolePunti', { ...(S.meta.regolePunti || {}), avvio: { dal: v }, letto: Date.now() }); applicaRegole(); regoleLette = Date.now();
+    toast('Partenza salvata'); render(true);
+  } catch (e) { toast('Partenza non salvata: ' + e.message, { err: true }); }
+};
 function leggiModuloRegole() {
   const v = id => Number(String(($('#' + id) || {}).value || '').replace(',', '.'));
   return Punti.completaRegole({
@@ -5638,12 +5710,13 @@ function leggiModuloRegole() {
 }
 async function salvaRegole(valori, nota) {
   try {
-    const d = await chiamaFs('/regole/punti', null, 'GET');
-    const versioni = d ? (daFsObj(d.fields).versioni || []) : [];
+    const d = await chiamaFs('/regole/punti', null, 'GET'), f = d ? daFsObj(d.fields) : {};
+    const versioni = f.versioni || [];
     const pulite = JSON.parse(JSON.stringify(valori)); pulite.missioni = pulite.missioni.map(({ id, punti, serve }) => ({ id, punti, serve }));
     versioni.push({ dal: Date.now(), valori: pulite, dispositivo: S.meta.syncDev || '', nota });
-    await chiamaFs('/regole/punti', { fields: fsObj({ versioni, aggiornato: new Date().toISOString() }) }, 'PATCH');
-    await setMeta('regolePunti', { versioni, letto: Date.now() }); applicaRegole(); regoleLette = Date.now();
+    // solo versioni e aggiornato: la partenza dei punti (avvio) resta com'è (dalla 1.46.0)
+    await chiamaFs('/regole/punti?updateMask.fieldPaths=versioni&updateMask.fieldPaths=aggiornato', { fields: fsObj({ versioni, aggiornato: new Date().toISOString() }) }, 'PATCH');
+    await setMeta('regolePunti', { versioni, avvio: f.avvio || null, letto: Date.now() }); applicaRegole(); regoleLette = Date.now();
     vetrinaTentata = 0; pubblicaVetrina({ forza: true }).catch(e => console.warn('vetrina', e));
     toast('Regole salvate: valgono da subito'); render(true);
   } catch (e) { toast('Regole non salvate: ' + e.message, { err: true }); }

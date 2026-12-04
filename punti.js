@@ -4,6 +4,9 @@
    Dal 1/12/2026 (app 1.2.0, Magazzino 1.38.0) le regole si cambiano dal Magazzino («Regole dei punti», con PIN):
    ogni cambio è una versione con la sua ora d'inizio (`dal`, millisecondi) e vale da subito, senza avviso;
    ogni spesa, iscrizione o premio usa le regole in vigore quando è successo, il mese (buono, missioni) quelle di adesso.
+   Dal 4/12/2026 (app 1.5.0, Magazzino 1.46.0) i punti partono da un giorno (regole/punti → avvio.dal, di partenza il
+   1° gennaio 2027): prima le spese danno 0 punti e non contano per le missioni, benvenuto e «Porta un'amica» arrivano quel
+   giorno. Le tessere di prova (scheda con prova: true, le sceglie il negozio) prendono i punti da subito.
    Gli importi sono in centesimi, così i conti non hanno errori di virgola. */
 (function (radice, fabbrica) {
   if (typeof module === 'object' && module.exports) module.exports = fabbrica();
@@ -72,6 +75,19 @@
       .map(x => ({ dal: Number(x.dal), valori: completa(x.valori) }))
       .sort((a, b) => a.dal - b.dal);
   }
+  /* ---------- la partenza dei punti ----------
+     avvio = { dal: 'AAAA-MM-GG' } da regole/punti; dal '' = nessuna attesa; senza avvio vale il giorno di partenza scritto qui */
+  const PARTENZA_BASE = '2027-01-01';
+  let PARTENZA = PARTENZA_BASE;
+  function impostaAvvio(avvio) {
+    if (avvio && typeof avvio.dal === 'string') PARTENZA = /^\d{4}-\d{2}-\d{2}$/.test(avvio.dal) ? avvio.dal : '';
+    else PARTENZA = PARTENZA_BASE;
+  }
+  /* la tessera prende punti quel giorno? (le tessere di prova sempre) */
+  const attiva = (giornoX, prova) => !!prova || !PARTENZA || String(giornoX).slice(0, 10) >= PARTENZA;
+  /* benvenuto e «Porta un'amica» di prima della partenza arrivano il giorno di partenza */
+  const spostaAllaPartenza = (giornoX, prova) => { const g = String(giornoX).slice(0, 10); return attiva(g, prova) ? g : PARTENZA; };
+
   /* le regole in vigore in un momento (millisecondi) */
   function regoleAl(t) {
     let r = BASE_C;
@@ -119,17 +135,17 @@
   const puntiPerEuro = (riga, dataSpesa, R) => categoria(riga, dataSpesa, R).ppe;
 
   /* ---------- una spesa: per ogni riga prezzo × punti per euro, somma, un solo arrotondamento per difetto ---------- */
-  function puntiSpesa(spesa) {
-    const R = regoleAl(momentoSpesa(spesa));
+  function puntiSpesa(spesa, prova) {
+    const R = regoleAl(momentoSpesa(spesa)), att = attiva(spesa.data, prova);   // prima della partenza: 0 punti (tessere di prova escluse)
     let centPunti = 0; // punti × 100
     const righe = spesa.righe.map(r => {
-      const c = categoria(r, spesa.data, R);
+      const c = att ? categoria(r, spesa.data, R) : { tipo: 'attesa', ppe: 0 };
       centPunti += r.importoCent * c.ppe;
       return { ...r, puntiPerEuro: c.ppe, regola: c.tipo, valoreCent: r.importoCent * c.ppe };
     });
     const lordi = Math.floor(centPunti / 100);
-    const tolti = spesa.buonoUsato ? R.puntiTolti : 0;
-    return { righe, totaleCent: spesa.righe.reduce((s, r) => s + r.importoCent, 0), lordi, tolti, punti: Math.max(0, lordi - tolti) };
+    const tolti = att && spesa.buonoUsato ? R.puntiTolti : 0;
+    return { righe, totaleCent: spesa.righe.reduce((s, r) => s + r.importoCent, 0), lordi, tolti, punti: Math.max(0, lordi - tolti), attesa: !att };
   }
 
   /* ---------- missioni del mese ----------
@@ -169,28 +185,33 @@
   }
 
   /* ---------- il mese di un cliente ----------
-     cliente = { iscrittoIl, spese: [{ id, data, righe, buonoUsato?, quando? }], amiche: [{ data, ruolo: 'invita'|'invitata' }] }
-     oggi = AAAA-MM-GG. Il 1° del mese i punti e le missioni ripartono da zero. */
+     cliente = { iscrittoIl, spese: [{ id, data, righe, buonoUsato?, quando? }], amiche: [{ data, ruolo: 'invita'|'invitata' }], prova? }
+     oggi = AAAA-MM-GG. Il 1° del mese i punti e le missioni ripartono da zero. Prima della partenza: vedi impostaAvvio. */
   function mese_(cliente, oggi, settimanali) {
-    const m = mese(oggi), Rm = regoleMese(oggi);
+    const m = mese(oggi), Rm = regoleMese(oggi), prova = !!cliente.prova;
     const movimenti = [];
-    if (cliente.iscrittoIl && mese(cliente.iscrittoIl) === m) movimenti.push({ data: giorno(cliente.iscrittoIl), tipo: 'iscrizione', titolo: 'Iscrizione', punti: regoleAl(momentoGiorno(cliente.iscrittoIl)).iscrizione });
+    if (cliente.iscrittoIl) {
+      const di = spostaAllaPartenza(cliente.iscrittoIl, prova);
+      if (mese(di) === m && di <= oggi) movimenti.push({ data: di, tipo: 'iscrizione', titolo: 'Iscrizione', punti: regoleAl(momentoGiorno(di)).iscrizione });
+    }
     for (const a of cliente.amiche || []) {
-      if (mese(a.data) !== m) continue;
-      const Ra = regoleAl(momentoGiorno(a.data));
+      const da = spostaAllaPartenza(a.data, prova);
+      if (mese(da) !== m || da > oggi) continue;
+      const Ra = regoleAl(momentoGiorno(da));
       movimenti.push(a.ruolo === 'invita'
-        ? { data: giorno(a.data), tipo: 'amica', titolo: 'Hai portato un’amica', punti: Ra.amicaChiInvita }
-        : { data: giorno(a.data), tipo: 'amica', titolo: 'Benvenuta: codice di un’amica', punti: Ra.amicaInvitata });
+        ? { data: da, tipo: 'amica', titolo: 'Hai portato un’amica', punti: Ra.amicaChiInvita }
+        : { data: da, tipo: 'amica', titolo: 'Benvenuta: codice di un’amica', punti: Ra.amicaInvitata });
     }
     const speseMese = (cliente.spese || []).filter(s => mese(s.data) === m && giorno(s.data) <= oggi);
     for (const s of speseMese) {
-      const c = puntiSpesa(s);
-      movimenti.push({ data: giorno(s.data), tipo: 'spesa', titolo: s.buonoUsato ? 'Spesa con il buono' : 'Spesa', punti: c.punti, totaleCent: c.totaleCent, dettaglio: c });
+      const c = puntiSpesa(s, prova);
+      movimenti.push({ data: giorno(s.data), tipo: 'spesa', titolo: s.buonoUsato ? 'Spesa con il buono' : 'Spesa', punti: c.punti, totaleCent: c.totaleCent, dettaglio: c, attesa: c.attesa });
     }
-    const missioni = statoMissioni(speseMese, settimanali, Rm);
+    const speseMissioni = speseMese.filter(s => attiva(s.data, prova));   // prima della partenza le spese non contano per le missioni
+    const missioni = statoMissioni(speseMissioni, settimanali, Rm);
     for (const mi of missioni) {
       if (!mi.completa) continue;
-      const d = dataCompletamento(speseMese, settimanali, mi.id, Rm);
+      const d = dataCompletamento(speseMissioni, settimanali, mi.id, Rm);
       movimenti.push({ data: d, tipo: 'missione', titolo: 'Missione: ' + mi.titolo, punti: mi.punti });
     }
     movimenti.sort((a, b) => (a.data < b.data ? -1 : a.data > b.data ? 1 : 0));
@@ -202,16 +223,17 @@
     return {
       mese: m, oggi, movimenti, missioni, totale, buoniGuadagnati: buoni, nelBarattolo, mancano, soglia: Rm.sogliaBuono,
       fineMese: fineMese(oggi),
-      avviso: giornoDelMese >= Rm.giornoAvviso ? { mancano, fineMese: fineMese(oggi) } : null
+      avviso: giornoDelMese >= Rm.giornoAvviso && attiva(oggi, prova) ? { mancano, fineMese: fineMese(oggi) } : null,
+      partenza: attiva(oggi, prova) ? null : PARTENZA   // i punti non sono ancora partiti per questa tessera
     };
   }
 
   /* ---------- buoni di un cliente: quelli guadagnati nei mesi, valgono fino alla fine del mese dopo ---------- */
   function buoni(cliente, oggi, settimanaliPerMese) {
-    const mesi = new Set();
-    if (cliente.iscrittoIl) mesi.add(mese(cliente.iscrittoIl));
+    const mesi = new Set(), prova = !!cliente.prova;
+    if (cliente.iscrittoIl) mesi.add(mese(spostaAllaPartenza(cliente.iscrittoIl, prova)));
     for (const s of cliente.spese || []) mesi.add(mese(s.data));
-    for (const a of cliente.amiche || []) mesi.add(mese(a.data));
+    for (const a of cliente.amiche || []) mesi.add(mese(spostaAllaPartenza(a.data, prova)));
     const elenco = [];
     for (const m of [...mesi].sort()) {
       if (m > mese(oggi)) continue;
@@ -238,6 +260,7 @@
   return {
     get REGOLE() { return regoleAl(Date.now()); },   // le regole di adesso
     BASE: BASE_C, LIMITI, completaRegole: completa, impostaRegole, regoleAl, versioni: () => VERSIONI.slice(),
+    impostaAvvio, partenza: () => PARTENZA, PARTENZA_BASE, attiva,
     categoria, puntiPerEuro, puntiSpesa, statoMissioni, mese: mese_, buoni, buonoUsabile,
     util: { giorniTra, lunedi, fineMese, fineMeseDopo, mese, momentoSpesa }
   };
