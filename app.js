@@ -3,7 +3,7 @@
 (function () {
 'use strict';
 
-const VERSIONE = '1.47.0';
+const VERSIONE = '1.48.0';
 
 /* =========================================================
    Utilità
@@ -3888,6 +3888,18 @@ function confrontoPeriodo(f, serie) {   // lo stesso tratto di tempo prima: mese
   let tot = 0; for (let d = isoToDate(da); todayISO(d) <= a; d.setDate(d.getDate() + 1)) tot += valoreGiorno(todayISO(d), serie).val;
   return r2(tot);
 }
+/* PACCHI REGALO PAGATI nel Cruscotto (dalla 1.48.0): nel Banco non hanno righe, qui si vedono con il giorno del pagamento */
+function cartaPacchiCruscotto(da, a, titoloP) {
+  if (!S.pacchi.size) return '';
+  const per = new Map();
+  for (const v of S.vendite.values()) if (v.origine === 'pacco' && v.data >= da && v.data <= a) { const e = per.get(v.pacco) || { val: 0, data: v.data }; e.val += importo(v) || 0; if (v.data > e.data) e.data = v.data; per.set(v.pacco, e); }
+  const righe = [...per.entries()].map(([id, e]) => ({ id, o: pk(id), val: centesimi(e.val), data: e.data })).sort((x, y) => y.data.localeCompare(x.data));
+  const tot = centesimi(righe.reduce((t, r) => t + r.val, 0)), oggi = righe.filter(r => r.data === todayISO()), totOggi = centesimi(oggi.reduce((t, r) => t + r.val, 0));
+  const nP = righe.reduce((t, r) => t + (r.o ? nPacchi(r.o) : 0), 0);
+  return `<section class="gr-card"><div class="gr-c-testa"><span><span class="gr-lab">Pacchi regalo pagati · ${esc(titoloP)}</span><b class="gr-c-num">${euroG(tot, true)}</b></span><small class="gr-c-sub">${righe.length ? `${righe.length === 1 ? '1 ordine' : righe.length + ' ordini'} · ${nP === 1 ? '1 pacco' : nP + ' pacchi'}${oggi.length ? `<br>oggi ${fmtEuro(totOggi)}` : ''}` : ''}</small></div>
+    ${righe.length ? `<div class="gr-pk">${righe.slice(0, 6).map(r => `<a class="gr-pk-r" href="#pacco/${esc(r.id)}"><span><b>${esc(r.o ? r.o.nome || 'Senza nome' : 'Ordine eliminato')}</b><small>${r.data === todayISO() ? 'oggi' : fmtDate(r.data)}${r.o ? ' · ' + (nPacchi(r.o) === 1 ? '1 pacco' : nPacchi(r.o) + ' pacchi') : ''}</small></span><b>${fmtEuro(r.val)}</b></a>`).join('')}</div>${righe.length > 6 ? `<div class="gr-nota">e altri ${righe.length - 6}.</div>` : ''}` : '<div class="gr-vuoto">Nessun pacco pagato in questo periodo.</div>'}
+    <div class="gr-nota">Sono già nel totale del Banco e nella Chiusura del giorno in cui sono stati pagati, ma non hanno righe nel Banco. <a href="#pacchi">Tutti i pacchi ›</a></div></section>`;
+}
 routes.cruscotto = () => {
   const n = numeriPeriodo(CRU), serie = entrate(), app = serie === 'app', mesi = CRU === 'anno';
   const [da, a] = periodo(CRU), punti = [], perMese = new Map();
@@ -3929,6 +3941,7 @@ routes.cruscotto = () => {
     <div class="gr-tre"><span><b class="verde">${euroG(n.margine)}</b><small>guadagno lordo</small></span><span><b>${euroG(n.ricavo)}</b><small>venduto senza IVA</small></span><span><b>${euroG(n.costo)}</b><small>costo della merce</small></span></div>` : '<div class="gr-vuoto">Nessuna vendita scansionata in questo periodo.</div>'}
     ${n.senzaCosto ? `<a class="gr-attenzione" href="#categorie">${n.senzaCosto === 1 ? '1 prodotto venduto non ha' : n.senzaCosto + ' prodotti venduti non hanno'} prezzo d'acquisto o IVA: fuori dal margine ›</a>` : ''}
     <div class="gr-nota">Con il ricarico del 50% il margine è circa il 33%; con il 40%, circa il 29%.</div></section>`;
+  html += cartaPacchiCruscotto(da, a, titoloP);
   if (n.piuVenduti.length) html += `<section class="gr-card"><span class="gr-lab">Più venduti · ${esc(titoloP)}</span>${classifica(n.piuVenduti, n.scansionato)}</section>`;
   const vc = voci6(venditeCategorie(CRU).lista);
   if (vc.length) {
@@ -6855,7 +6868,9 @@ const ICO_TEL = '<path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a1 1 0 0
 const ICO_MSG = '<path d="M4 20l1.4-4.2A8 8 0 1 1 8.3 18.6z"/>';
 const ICO_PIU = '<path d="M12 5v14M5 12h14"/>';
 const ICO_MENO = '<path d="M5 12h14"/>';
-const STATI_PK = { bozza: 'Da fare', confermato: 'Confermato', pronto: 'Pronto' };
+const STATI_PK = { bozza: 'Da fare', confermato: 'Confermato', pronto: 'Pronto', ritirato: 'Ritirato' };
+/* dalla 1.48.0: dopo «Pronto» c'è «Ritirato» (ritiro in negozio) o «Consegnato» (a domicilio); in Archivio vanno solo questi */
+const nomeFine = o => o.consegna === 'domicilio' ? 'Consegnato' : 'Ritirato';
 let PK = { filtro: 'tutti', q: '' };
 const normPk = o => ({ consegna: 'ritiro', giorno: '', fascia: '', indirizzo: '', note: '', telefono: '', nome: '', stato: 'bozza', ...o,
   tipi: (o.tipi || []).map(t => ({ quanti: 1, budget: null, confezione: null, confezioneDove: null, ...t, righe: t.righe || [] })), pagamento: { stato: 'da', acconto: null, come: '', il: null, ...(o.pagamento || {}) } });
@@ -6879,7 +6894,7 @@ const pagatoPacco = o => o.pagamento.stato === 'pagato' ? totalePacco(o) : o.pag
 const restaPacco = o => Math.max(0, centesimi(totalePacco(o) - pagatoPacco(o)));
 const nPacchi = o => o.tipi.reduce((s, t) => s + (+t.quanti || 0), 0);
 const sommaPacchi = a => a.reduce((s, o) => s + nPacchi(o), 0);
-const inArchivio = o => o.stato === 'pronto';
+const inArchivio = o => o.stato === 'ritirato';
 const ordinePk = (a, b) => (a.giorno || '9999').localeCompare(b.giorno || '9999') || String(a.fascia || '').localeCompare(String(b.fascia || '')) || a.creato - b.creato;
 const testoPacchi = n => n === 1 ? '1 pacco' : n + ' pacchi';
 function riassuntoPk(o) {
@@ -6895,7 +6910,7 @@ function giornoPk(d, corto = false) {
   if (corto) return n === 0 ? 'Oggi' : n === 1 ? 'Domani' : n < 0 ? 'In ritardo' : s;
   return n === 0 ? 'Oggi · ' + s : n === 1 ? 'Domani · ' + s : s;
 }
-const pillStato = o => `<span class="pk-pill ${o.stato}">${STATI_PK[o.stato] || ''}</span>`;
+const pillStato = o => `<span class="pk-pill ${o.stato}">${o.stato === 'ritirato' ? nomeFine(o) + (o.ritiratoIl ? ' ' + fmtDate(todayISO(new Date(o.ritiratoIl))).slice(0, 5) : '') : STATI_PK[o.stato] || ''}</span>`;
 const pillPag = o => o.pagamento.stato === 'pagato' ? '<span class="pk-pill pagato">Pagato</span>'
   : o.pagamento.stato === 'acconto' ? `<span class="pk-pill acconto">Acconto${+o.pagamento.acconto ? ' ' + euroPk(+o.pagamento.acconto) : ''}</span>` : '<span class="pk-pill dapagare">Da pagare</span>';
 function telPk(t) {
@@ -6931,26 +6946,26 @@ routes.pacchi = arg => {
   const archivio = arg === 'archivio', tutti = pacchiTutti(), attivi = tutti.filter(o => !inArchivio(o)), arch = tutti.filter(inArchivio);
   let html = '', elenco;
   if (archivio) {
-    html += `<div class="pk-info">${svgB(ICO_PACCO, 20)}<span>Qui ci sono i pacchi pronti. Tocca un ordine e «Riapri» per riportarlo fra i confermati.</span></div>`;
+    html += `<div class="pk-info">${svgB(ICO_PACCO, 20)}<span>Qui ci sono i pacchi ritirati e consegnati. Tocca un ordine e «Riapri» per riportarlo fra i pronti.</span></div>`;
     elenco = arch.sort((a, b) => ordinePk(b, a));
   } else {
-    const daFare = attivi.filter(o => o.stato === 'bozza'), conf = attivi.filter(o => o.stato === 'confermato');
+    const daFare = attivi.filter(o => o.stato === 'bozza'), conf = attivi.filter(o => o.stato === 'confermato'), pronti = attivi.filter(o => o.stato === 'pronto');
     const inc = centesimi(tutti.reduce((s, o) => s + restaPacco(o), 0)), ord = centesimi(tutti.reduce((s, o) => s + totalePacco(o), 0));
     html += `<section class="pk-hero">
       <div class="pk-h-top"><span>Pacchi regalo · Natale</span>${svgB(ICO_PACCO, 26)}</div>
       <div class="pk-h-stat">
         <button type="button" data-act="pk-filtro" data-f="bozza" class="${PK.filtro === 'bozza' ? 'on' : ''}"><b>${sommaPacchi(daFare)}</b><small>da fare</small></button>
         <button type="button" data-act="pk-filtro" data-f="confermato" class="${PK.filtro === 'confermato' ? 'on' : ''}"><b>${sommaPacchi(conf)}</b><small>confermati</small></button>
-        <a href="#pacchi/archivio"><b>${sommaPacchi(arch)}</b><small>pronti</small></a></div>
+        <button type="button" data-act="pk-filtro" data-f="pronto" class="${PK.filtro === 'pronto' ? 'on' : ''}"><b>${sommaPacchi(pronti)}</b><small>da ritirare</small></button></div>
       <div class="pk-h-piede"><span><small>Ordinato</small><b>${euroG(ord, true)}</b></span><button type="button" data-act="pk-filtro" data-f="dapagare" class="${PK.filtro === 'dapagare' ? 'on' : ''}"><small>Da incassare</small><b>${euroG(inc, true)}</b></button></div>
     </section>
     <div class="pk-barra"><label class="pk-cerca">${svgB(ICO_CERCA, 20)}<input type="search" id="pkCerca" placeholder="Cerca nome o telefono" autocomplete="off" aria-label="Cerca nome o telefono"></label>
       <button class="bn-pill pk-nuovo" type="button" data-act="pk-nuovo">${svgB(ICO_PIU, 18)}Nuovo</button></div>
-    <div class="pk-filtri" role="group" aria-label="Quali ordini">${[['tutti', 'Tutti'], ['bozza', 'Da fare'], ['confermato', 'Confermati'], ['dapagare', 'Da pagare']].map(([k, l]) =>
+    <div class="pk-filtri" role="group" aria-label="Quali ordini">${[['tutti', 'Tutti'], ['bozza', 'Da fare'], ['confermato', 'Confermati'], ['pronto', 'Pronti'], ['dapagare', 'Da pagare']].map(([k, l]) =>
       `<button type="button" data-act="pk-filtro" data-f="${k}" class="${PK.filtro === k ? 'on' : ''}" aria-pressed="${PK.filtro === k}">${l}</button>`).join('')}</div>`;
     elenco = (PK.filtro === 'dapagare' ? tutti.filter(o => restaPacco(o) > 0) : attivi.filter(o => PK.filtro === 'tutti' || o.stato === PK.filtro)).sort(ordinePk);
   }
-  if (!elenco.length) html += `<div class="df-niente">${!tutti.length ? 'Ancora nessun ordine. Tocca «Nuovo» per il primo.' : archivio ? 'L\'archivio è vuoto: un ordine arriva qui quando tocchi «Pronto».' : 'Nessun ordine qui.'}</div>`;
+  if (!elenco.length) html += `<div class="df-niente">${!tutti.length ? 'Ancora nessun ordine. Tocca «Nuovo» per il primo.' : archivio ? 'L\'archivio è vuoto: un ordine arriva qui quando tocchi «Ritirato» o «Consegnato».' : 'Nessun ordine qui.'}</div>`;
   else {
     const gruppi = new Map(); for (const o of elenco) { const k = o.giorno || ''; if (!gruppi.has(k)) gruppi.set(k, []); gruppi.get(k).push(o); }
     for (const [g, os] of gruppi) html += `<div class="pk-giorno"><div class="bn-sez ${g && g < todayISO() && !archivio ? 'pk-ritardo' : ''}">${esc(g && g < todayISO() && !archivio ? 'In ritardo · ' + giornoPk(g) : giornoPk(g))} · ${os.length}</div><div class="bn-lista">${os.map(rigaPk).join('')}</div></div>`;
@@ -7011,13 +7026,15 @@ function azioniPk(o) {
   if (o.stato === 'bozza') return `<button class="pk-az primo" type="button" data-act="pk-conferma" ${vuoto ? 'disabled' : ''}>${svgB(ICO_OK, 22)}Conferma</button>
     <div class="pk-t-nota">${vuoto ? 'Prima componi i pacchi: «Componi», poi scansiona i prodotti.' : 'Con «Conferma» i prodotti escono dal magazzino.'}</div>`;
   if (o.stato === 'confermato') return `<div class="pk-az-due"><button class="pk-az primo" type="button" data-act="pk-pronto">${svgB(ICO_PACCO, 22)}Pronto</button><button class="pk-az" type="button" data-act="pk-modifica">Modifica</button></div>
-    <div class="pk-t-nota">«Pronto» lo mette in archivio. «Modifica» rimette i prodotti in magazzino.</div>`;
-  return `<button class="pk-az" type="button" data-act="pk-riapri">Riapri</button><div class="pk-t-nota">È nell'archivio dei pacchi pronti.</div>`;
+    <div class="pk-t-nota">«Pronto» quando è preparato: resta fra gli aperti finché non è ${o.consegna === 'domicilio' ? 'consegnato' : 'ritirato'}. «Modifica» rimette i prodotti in magazzino.</div>`;
+  if (o.stato === 'pronto') return `<div class="pk-az-due"><button class="pk-az primo" type="button" data-act="pk-ritirato">${svgB(ICO_OK, 22)}${nomeFine(o)}</button><button class="pk-az" type="button" data-act="pk-riapri">Riapri</button></div>
+    <div class="pk-t-nota">«${nomeFine(o)}» lo mette in archivio. «Riapri» lo riporta fra i confermati.</div>`;
+  return `<button class="pk-az" type="button" data-act="pk-riapri">Riapri</button><div class="pk-t-nota">È nell'archivio: ${nomeFine(o).toLowerCase()}${o.ritiratoIl ? ' il ' + fmtDate(todayISO(new Date(o.ritiratoIl))) : ''}. «Riapri» lo riporta fra i pronti.</div>`;
 }
 function schedaPk(o) {
-  const bozza = o.stato === 'bozza', dom = o.consegna === 'domicilio', pg = o.pagamento, iStato = ['bozza', 'confermato', 'pronto'].indexOf(o.stato);
+  const bozza = o.stato === 'bozza', dom = o.consegna === 'domicilio', pg = o.pagamento, iStato = ['bozza', 'confermato', 'pronto', 'ritirato'].indexOf(o.stato);
   const quando = t => t ? `${fmtDate(todayISO(new Date(t)))}` : '';
-  const passi = [['Ordinato', o.creato], ['Confermato', o.confermatoIl], ['Pronto', o.prontoIl]];
+  const passi = [['Ordinato', o.creato], ['Confermato', o.confermatoIl], ['Pronto', o.prontoIl], [nomeFine(o), o.ritiratoIl]];
   const manca = o.tipi.reduce((s, t) => s + t.righe.filter(r => r.mancanti > 0).length, 0);
   let html = `<section class="pk-testa">
     <div class="pk-t-lab">${pillStato(o)}${pillPag(o)}</div>
@@ -7257,15 +7274,26 @@ A['pk-conferma'] = azionePk(async o => {
 A['pk-modifica'] = azionePk(async o => {
   if (o.stato === 'bozza') return;
   for (const t of o.tipi) for (const r of t.righe) if ((r.prelievi || []).length) await muovi(r.prelievi, 1);
-  await salvaPk({ ...o, stato: 'bozza', confermatoIl: null, prontoIl: null, aggiornato: Date.now(), tipi: o.tipi.map(t => ({ ...t, righe: t.righe.map(({ prelievi, mancanti, ...r }) => r) })) });
+  await salvaPk({ ...o, stato: 'bozza', confermatoIl: null, prontoIl: null, ritiratoIl: null, aggiornato: Date.now(), tipi: o.tipi.map(t => ({ ...t, righe: t.righe.map(({ prelievi, mancanti, ...r }) => r) })) });
   toast('I prodotti sono tornati in magazzino: ora puoi cambiare i pacchi'); render();
 });
 A['pk-pronto'] = azionePk(async o => {
   if (o.stato !== 'confermato') return;
   await salvaPk({ ...o, stato: 'pronto', prontoIl: Date.now(), aggiornato: Date.now() });
-  toast('Pronto: è nell\'archivio', { action: { label: 'Avvisa', run: () => A['pk-avvisa']() } }); render();
+  toast(`Pronto: resta fra gli aperti finché non è ${o.consegna === 'domicilio' ? 'consegnato' : 'ritirato'}`, { action: { label: 'Avvisa', run: () => A['pk-avvisa']() } }); render();
 });
-A['pk-riapri'] = azionePk(async o => { if (o.stato !== 'pronto') return; await salvaPk({ ...o, stato: 'confermato', prontoIl: null, aggiornato: Date.now() }); toast('Di nuovo fra i confermati'); render(); });
+/* dalla 1.48.0: Ritirato (o Consegnato) manda in archivio; se c'è ancora da incassare lo chiede prima */
+A['pk-ritirato'] = azionePk(async o => {
+  if (o.stato !== 'pronto') return;
+  const resta = restaPacco(o), fine = nomeFine(o);
+  if (resta > 0 && !await confirmBox(`Restano da incassare ${fmtEuro(resta)}. Lo segno ${fine.toLowerCase()} lo stesso? Resterà fra i «Da pagare» finché non tocchi «Pagato».`, { ok: fine, title: `${o.nome || 'Il cliente'} non ha ancora pagato` })) return;
+  await salvaPk({ ...o, stato: 'ritirato', ritiratoIl: Date.now(), aggiornato: Date.now() });
+  toast(`${fine}: è nell'archivio`); render();
+});
+A['pk-riapri'] = azionePk(async o => {
+  if (o.stato === 'ritirato') { await salvaPk({ ...o, stato: 'pronto', ritiratoIl: null, aggiornato: Date.now() }); toast('Di nuovo fra i pronti'); render(); return; }
+  if (o.stato !== 'pronto') return; await salvaPk({ ...o, stato: 'confermato', prontoIl: null, aggiornato: Date.now() }); toast('Di nuovo fra i confermati'); render();
+});
 const telAdesso = () => { const i = $('#pkTel'), o = pkCorrente(); return telPk(i ? i.value : o && o.telefono); };
 A['pk-chiama'] = () => { const t = telAdesso(); if (!t) { toast('Scrivi il telefono del cliente', { err: true }); return; } location.href = 'tel:+' + t; };
 A['pk-avvisa'] = () => {
