@@ -1072,3 +1072,30 @@ html[data-modo=reso] .bn-az svg{color:#2D5877}html[data-modo=spreco] .bn-az svg{
 .gr-pk-r>span b{font-size:.9375rem;font-weight:650;overflow-wrap:anywhere}
 .gr-pk-r small{font-size:.8125rem;color:var(--ink-soft)}
 .gr-pk-r>b{font-variant-numeric:tabular-nums;white-space:nowrap}
+/* 1.49.0: il Mix nei pacchi regalo (barattolo di ingredienti pesati) */
+.mx-apri{display:flex;align-items:center;justify-content:center;gap:10px;width:100%;min-height:56px;border:1.5px dashed #B88A2E;border-radius:16px;background:#FBF3E4;color:#6B4300;font:inherit;font-size:1rem;font-weight:700;cursor:pointer}
+.mx-apri svg{color:#6B4300}
+.mx-riga{background:#FBF6EC}
+.mx-tag{display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:10px;font-size:.75rem;font-weight:700;background:#EFE1C2;color:#6B4300;margin-left:6px;vertical-align:1px}
+.mx-hero{display:flex;flex-direction:column;gap:8px;padding:16px;border-radius:22px;background:#4A3410;color:#FBF3E4}
+.mx-lab{display:flex;justify-content:space-between;gap:10px;font-size:.8125rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#E8C98C}
+.mx-lab span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mx-lab span+span{letter-spacing:0;text-transform:none;font-weight:600}
+.mx-num{display:flex;align-items:baseline;gap:10px;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.mx-num[disabled]{cursor:default}
+.mx-num b{font-size:2.5rem;font-weight:780;line-height:1.1;color:#fff;font-variant-numeric:tabular-nums;text-decoration:underline dotted 2px rgba(251,243,228,.5);text-underline-offset:6px}
+.mx-num[disabled] b{text-decoration:none}
+.mx-num span{font-size:1.0625rem;font-weight:700;color:#F1DDB3}
+.mx-barra{display:flex;gap:2px;height:14px;border-radius:7px;overflow:hidden}
+.mx-barra i{display:block;height:14px}
+.mx-sub{font-size:.875rem;color:#F1DDB3}
+.mx-calc{align-self:flex-start}
+.mx-campo{display:flex;align-items:center;gap:10px;padding:10px 14px;border-radius:16px;background:var(--surface);border:1px solid var(--line);font-weight:600;color:#3F473C}
+.mx-campo>span{flex:none;min-width:5.5em}
+.mx-campo input{flex:1;min-width:0}
+.mx-campo b{flex:none}
+.mx-nota{text-align:center;line-height:1.45}
+.mx-hero .bn-pill.mx-calc{background:#FBF3E4;color:#4A3410}
+.mx-riga{flex-wrap:wrap;row-gap:6px}
+.mx-riga>.bn-tx{flex:1 1 100%}
+.mx-riga>.pk-cm-pr{margin-left:auto}

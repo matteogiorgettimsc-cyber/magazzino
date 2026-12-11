@@ -3,7 +3,7 @@
 (function () {
 'use strict';
 
-const VERSIONE = '1.48.0';
+const VERSIONE = '1.49.0';
 
 /* =========================================================
    Utilità
@@ -1841,7 +1841,7 @@ function sprecoBanco(p) {
 }
 
 /* finestra del peso: i grammi letti sulla bilancia (i ml per i liquidi alla spina) */
-function pesoModal(p, { titolo = null, ok = 'Aggiungi', iniziale = 0, perCucina = false, onOk }) {
+function pesoModal(p, { titolo = null, ok = 'Aggiungi', iniziale = 0, perCucina = false, veloci: vel = null, onOk }) {
   let g = iniziale ? String(Math.round(iniziale * 1000)) : '';
   const pr = perCucina ? null : prezzoVendita(p), lt = inLitri(p), mu = lt ? 'ml' : 'g';
   const grammi = () => parseInt(g, 10) || 0;
@@ -1853,7 +1853,7 @@ function pesoModal(p, { titolo = null, ok = 'Aggiungi', iniziale = 0, perCucina 
     b.querySelector('#pgEuro').textContent = pr != null && gr ? fmtEuro(centesimi(pr * gr / 1000)) : '';
     const bo = b.querySelector('#pgOk'); bo.textContent = ok; bo.disabled = !gr;
   };
-  const veloci = lt ? [250, 500, 750, 1000] : [100, 250, 500, 1000];
+  const veloci = vel || (lt ? [250, 500, 750, 1000] : [100, 250, 500, 1000]);
   openModal(`${mhead(titolo || (lt ? 'Quanti ml?' : 'Quanto pesa?'))}
     <div class="peso-prod"><b>${esc(p.nome)}</b><span>${perCucina ? 'Per la cucina' : pr != null ? fmtEuro(perUnita(p, pr)) + alKg(p) : 'Prezzo' + alKg(p) + ' non impostato'}${soloUscite(p) ? '' : ' · in negozio ' + fmtSf(p, giacenza(p.id))}</span></div>
     <div class="peso-display" aria-live="polite"><span id="pgVal">0</span><small>${mu}</small></div>
@@ -6983,8 +6983,9 @@ routes.pacchi = arg => {
     } };
 };
 routes.pacco = arg => {
-  const [id, tipoId] = String(arg || '').split('/'), o = pk(id);
+  const [id, tipoId, sez, rid] = String(arg || '').split('/'), o = pk(id);
   if (!o) return { title: 'Pacchi regalo', back: '#pacchi', tab: 'home', html: '<div class="df-niente">Questo ordine non c\'è più.</div>' };
+  if (tipoId && sez === 'mix') { const t = o.tipi.find(x => x.id === tipoId); if (t) return mixPk(o, t, t.righe.find(x => x.id === rid && x.mix)); }
   return tipoId ? componiPk(o, tipoId) : schedaPk(o);
 };
 function infoTipo(t) {
@@ -7123,7 +7124,13 @@ function righeFatturato(o) {
   const out = [];
   for (const t of o.tipi) {
     const q = +t.quanti || 0; if (!q) continue;
-    for (const r of t.righe) out.push({ prodottoId: r.prodottoId || null, nome: r.nome, qta: r3(r.qta * q), prezzo: prezzoRigaPk(r), sfuso: !!r.sfuso });
+    for (const r of t.righe) {
+      if (!r.mix) { out.push({ prodottoId: r.prodottoId || null, nome: r.nome, qta: r3(r.qta * q), prezzo: prezzoRigaPk(r), sfuso: !!r.sfuso }); continue; }
+      const nb = r3(r.qta * q);   // barattoli in tutto
+      for (const i of r.ingredienti || []) out.push({ prodottoId: i.prodottoId || null, nome: i.nome, qta: r3(i.qta * nb), prezzo: i.prezzo, sfuso: !!i.sfuso });
+      if (+r.barattolo) out.push({ prodottoId: null, nome: `Barattolo «${r.nome}»`, qta: nb, prezzo: centesimi(+r.barattolo) });
+      const d = centesimi(prezzoMix(r) - calcoloMix(r)); if (Math.abs(d) >= 0.01) out.push({ prodottoId: null, nome: `«${r.nome}»: differenza di prezzo`, qta: nb, prezzo: d });
+    }
     if (confTipo(t) && doveConf(t)) out.push({ prodottoId: null, nome: `Confezione pacchi regalo «${t.nome}»`, qta: q, prezzo: confTipo(t) });
     if (haBudget(t)) { const d = centesimi((+t.budget - spesoTipo(t)) * q); if (Math.abs(d) >= 0.01) out.push({ prodottoId: null, nome: `Pacchi regalo «${t.nome}»: differenza dal budget`, qta: 1, prezzo: d }); }
   }
@@ -7141,6 +7148,132 @@ async function fatturatoPk(o) {
   await saveMany('vendite', voglio.map(x => ({ id: uid('v'), tipo: 'vendita', data, creato: ora, aggiornato: ora, prodottoId: x.prodottoId, nome: x.nome, codice: null,
     qta: x.qta, prezzo: x.prezzo, ...(x.sfuso ? { sfuso: true } : {}), prelievi: [], mancanti: 0, origine: 'pacco', pacco: o.id })));
 }
+/* MIX (dalla 1.49.0): un barattolo fatto di ingredienti pesati (es. frutta secca). Nel pacco è UNA riga:
+   { mix: true, nome, qta: barattoli per pacco, ingredienti: [{ id, prodottoId, nome, qta, prezzo, sfuso }], barattolo, prezzo, manuale }.
+   Il prezzo è la somma (grammi × prezzo al kg di ogni ingrediente, più il barattolo vuoto) se non è scritto a mano.
+   Con «Conferma» escono gli ingredienti; nel fatturato contano gli ingredienti, il barattolo e l'eventuale differenza di prezzo. */
+const ICO_MIX = '<path d="M7 3.5h10v3H7zM6.5 6.5h11l-.8 13a1.5 1.5 0 0 1-1.5 1.4H8.8a1.5 1.5 0 0 1-1.5-1.4z"/><circle cx="10" cy="13" r="1.1"/><circle cx="14" cy="15.5" r="1.1"/><circle cx="13.5" cy="11" r="1"/>';
+const NOME_MIX = 'MIX FRUTTA SECCA';
+const calcoloMix = r => centesimi((r.ingredienti || []).reduce((s, i) => s + (i.prezzo || 0) * i.qta, 0) + (+r.barattolo || 0));
+const prezzoMix = r => r.manuale && r.prezzo != null ? centesimi(r.prezzo) : calcoloMix(r);
+const pesoMix = r => r3((r.ingredienti || []).filter(i => i.sfuso).reduce((s, i) => s + i.qta, 0));
+const fmtG = kg => kg < 1 ? `${Math.round(kg * 1000)} g` : fmtKg(kg);
+const qtaIng = i => i.sfuso ? fmtG(i.qta) : fmtNum(i.qta) + ' pz';
+/* tutti i prelievi di un ordine, anche quelli degli ingredienti dei Mix (per rimettere la merce) */
+const prelieviPk = o => o.tipi.flatMap(t => t.righe.flatMap(r => r.mix ? (r.ingredienti || []).map(i => i.prelievi || []) : [r.prelievi || []])).filter(x => x.length);
+const mixCorrente = () => { const { o, t } = tipoCorrente(), rid = String(current.arg || '').split('/')[3]; return { o, t, r: t && t.righe.find(x => x.id === rid && x.mix) }; };
+const hrefMix = (o, t, r) => `#pacco/${encodeURIComponent(o.id)}/${encodeURIComponent(t.id)}/mix/${encodeURIComponent(r.id)}`;
+async function cambiaMix(fn) {   // cambia il Mix aperto e ricalcola il prezzo (se non è scritto a mano)
+  const { r } = mixCorrente(); if (!r) return;
+  await cambiaRighe(righe => righe.map(x => { if (x.id !== r.id) return x; const n = fn({ ...x, ingredienti: (x.ingredienti || []).map(i => ({ ...i })) }); return n ? { ...n, prezzo: prezzoMix(n) } : x; }));
+}
+function rigaMix(t, r, bozza) {
+  const o = pkCorrente(), q = +t.quanti || 1, g = pesoMix(r), ing = r.ingredienti || [];
+  const det = [...ing.map(i => `${i.nome.toLowerCase()} ${qtaIng(i)}`), +r.barattolo ? 'barattolo' : ''].filter(Boolean).join(' · ');
+  const sub = [`${g ? fmtG(g) + ': ' : ''}${det || 'ancora vuoto'}`, q > 1 ? `in tutto ${fmtNum(r3(r.qta * q))} barattoli` : '', r.mancanti > 0 ? `${r.mancanti === 1 ? '1 ingrediente non risultava' : r.mancanti + ' ingredienti non risultavano'} in negozio` : ''].filter(Boolean).join(' · ');
+  const vai2 = o ? hrefMix(o, t, r) : '#pacchi';
+  return `<div class="pk-cm-riga mx-riga"><span class="bn-tx"><span class="bn-nm">${esc(r.nome)}<span class="mx-tag">mix</span></span><span class="bn-sb">${esc(sub)}</span></span><b class="pk-cm-pr">${fmtEuro(centesimi(prezzoMix(r) * r.qta))}</b>
+    <span class="pk-cm-ctl"><a class="bn-pill" href="${vai2}">${bozza ? 'Cambia' : 'Vedi'}</a>${bozza ? `<button class="pk-x" type="button" data-act="pk-c-togli" data-r="${esc(r.id)}" aria-label="Togli">×</button>` : ''}</span></div>`;
+}
+const COLORI_MIX = ['#E8C26B', '#C98B4A', '#8E5A3B', '#D9A55B', '#A86F3C', '#6E4A2E', '#F0D9A8'];
+function mixPk(o, t, r) {
+  const back = `#pacco/${encodeURIComponent(o.id)}/${encodeURIComponent(t.id)}`;
+  if (!r) return { title: 'Mix', back, tab: 'home', html: '<div class="df-niente">Questo mix non c\'è più.</div>' };
+  const bozza = o.stato === 'bozza', calc = calcoloMix(r), pr = prezzoMix(r), g = pesoMix(r), ing = r.ingredienti || [], q = +t.quanti || 1;
+  const parti = [...ing.map(i => (i.prezzo || 0) * i.qta), ...(+r.barattolo ? [+r.barattolo] : [])], tot = parti.reduce((s, v) => s + v, 0);
+  let html = `<section class="mx-hero">
+    <div class="mx-lab"><span>Mix · ${r.qta === 1 ? '1 barattolo' : fmtNum(r.qta) + ' barattoli'}</span><span>${esc(o.nome || 'Senza nome')} · ${esc(t.nome)}</span></div>
+    <button type="button" class="mx-num" data-act="mx-prezzo" ${bozza ? '' : 'disabled'} aria-label="Scrivi il prezzo a mano"><b>${fmtEuro(pr)}</b>${g ? `<span>${fmtG(g)}</span>` : ''}</button>
+    ${tot > 0 ? `<div class="mx-barra" aria-hidden="true">${parti.map((v, k) => `<i style="width:${(v / tot * 100).toFixed(1)}%;background:${k === ing.length ? 'rgba(251,243,228,.35)' : COLORI_MIX[k % COLORI_MIX.length]}"></i>`).join('')}</div>` : ''}
+    <div class="mx-sub">${ing.length ? `${ing.length === 1 ? '1 ingrediente' : ing.length + ' ingredienti'}${+r.barattolo ? ' + barattolo' : ''}` : 'Ancora vuoto'} · ${r.manuale ? `prezzo scritto a mano (calcolato ${fmtEuro(calc)})` : 'il prezzo si fa da solo'}</div>
+    ${r.manuale && bozza ? '<button class="bn-pill bianco mx-calc" type="button" data-act="mx-calcola">Calcola</button>' : ''}
+  </section>
+  <label class="mx-campo"><span>Nome</span><input type="text" id="mxNome" value="${esc(r.nome)}" autocomplete="off" autocapitalize="characters" data-maiusc ${bozza ? '' : 'disabled'}></label>`;
+  if (bozza) html += `<div class="bn-azioni quattro">
+    <button class="bn-az scan" type="button" data-act="camera">${svgB(ICO_SCAN_B, 22)}<span>Scansiona</span></button>
+    <button class="bn-az" type="button" data-act="mx-cerca">${svgB(ICO_CERCA, 22)}<span>Cerca</span></button>
+    <button class="bn-az" type="button" data-act="scrivi-codice">${svgB(ICO_TASTI, 22)}<span>Scrivi</span></button>
+    <button class="bn-az" type="button" data-act="mx-annulla" ${ing.length ? '' : 'disabled'}>${svgB(ICO_UNDO, 22)}<span>Annulla</span></button></div>`;
+  html += ing.length ? `<div class="bn-sez">Nel barattolo · ${ing.length}</div><div class="bn-lista">${[...ing].sort((a, b) => (b.agg || 0) - (a.agg || 0)).map(i => {
+    const p = prodotto(i.prodottoId), al = p && i.prezzo != null ? `${fmtEuro(perUnita(p, i.prezzo))}${alKg(p)}` : 'prezzo non impostato';
+    const ctl = !bozza ? '' : i.sfuso ? `<span class="pk-cm-ctl"><button class="bn-pill" type="button" data-act="mx-peso" data-i="${esc(i.id)}">Cambia</button><button class="pk-x" type="button" data-act="mx-togli" data-i="${esc(i.id)}" aria-label="Togli">×</button></span>`
+      : `<div class="bn-qta piccolo" role="group" aria-label="Quantità"><button type="button" data-act="mx-qta" data-d="-1" data-i="${esc(i.id)}" aria-label="Togli un pezzo">${svgB(ICO_MENO, 20)}</button><b class="bn-qta-n">${fmtNum(i.qta)}</b><button type="button" data-act="mx-qta" data-d="1" data-i="${esc(i.id)}" aria-label="Aggiungi un pezzo">${svgB(ICO_PIU, 20)}</button></div>`;
+    return `<div class="pk-cm-riga"><span class="bn-tx"><span class="bn-nm">${esc(p ? p.nome : i.nome)}</span><span class="bn-sb">${esc(qtaIng(i) + ' · ' + al)}</span></span><b class="pk-cm-pr">${i.prezzo == null ? '–' : fmtEuro(centesimi(i.prezzo * i.qta))}</b>${ctl}</div>`;
+  }).join('')}</div>` : invitoScan('Scansiona il primo ingrediente', 'Poi scrivi i grammi che hai messo nel barattolo. Senza codice: «Cerca».');
+  html += `<label class="mx-campo"><span>Barattolo vuoto</span><input type="text" inputmode="decimal" id="mxBar" value="${r.barattolo != null && r.barattolo !== '' ? esc(numPk(r.barattolo)) : ''}" placeholder="es. 1,50" autocomplete="off" ${bozza ? '' : 'disabled'}><b>€</b></label>
+    <div class="faint small mx-nota">Il prezzo è la somma: grammi × prezzo al kg di ogni ingrediente, più il barattolo. Toccalo per scriverlo a mano. Con «Conferma» del pacco escono dal magazzino gli ingredienti${q > 1 ? ` (×${fmtNum(q)} pacchi)` : ''}.</div>
+    <button class="pk-az primo" type="button" data-act="mx-fatto">${svgB(ICO_OK, 22)}Fatto</button>`;
+  return {
+    title: 'Mix', html: `<div class="pk">${html}</div>`, back, tab: 'home', nome: r.nome, onScan: scanMix,
+    mount: b => {
+      const nm = b.querySelector('#mxNome'), br = b.querySelector('#mxBar');
+      if (nm) nm.addEventListener('change', () => { const v = nm.value.trim().toUpperCase() || NOME_MIX; inCoda(() => cambiaMix(x => ({ ...x, nome: v }))); });
+      if (br) br.addEventListener('change', () => {
+        const v = br.value.trim() === '' ? null : parseEuro(br.value);
+        if (br.value.trim() !== '' && v == null) { toast('Scrivi il prezzo del barattolo, es. 1,50', { err: true }); return; }
+        inCoda(async () => { await setMeta('settings', { ...(S.meta.settings || {}), barattoloMix: v }); await cambiaMix(x => ({ ...x, barattolo: v })); });
+      });
+    }
+  };
+}
+function sceltoMix(p) {
+  const { o } = mixCorrente();
+  if (o && o.stato !== 'bozza') { toast('Confermato: per cambiarlo tocca «Modifica» nella scheda', { err: true }); return; }
+  if (isSfuso(p)) pesoModal(p, { titolo: `${p.nome}: quanto nel mix?`, veloci: [50, 100, 150, 200], onOk: kg => inCoda(() => aggiungiMix(p, kg)) });
+  else inCoda(() => aggiungiMix(p, 1));
+}
+function scanMix(code) { const p = byCode(code); if (p) sceltoMix(p); else collegaCodice(code, sceltoMix); }
+function aggiungiMix(p, d) {
+  if (!(d > 0)) return;
+  const ora = Date.now();
+  return cambiaMix(x => {
+    const i0 = x.ingredienti.find(i => i.prodottoId === p.id);
+    if (i0) { i0.qta = r3(i0.qta + d); i0.agg = ora; i0.ultimo = d; }
+    else x.ingredienti.push({ id: uid('i'), prodottoId: p.id, nome: p.nome, qta: r3(d), prezzo: prezzoVendita(p), ...(isSfuso(p) ? { sfuso: true } : {}), agg: ora, ultimo: d });
+    return x;
+  });
+}
+A['pk-mix'] = () => inCoda(async () => {
+  const { o, t } = tipoCorrente(); if (!o || !t) return;
+  if (o.stato !== 'bozza') { toast('Confermato: per cambiarlo tocca «Modifica» nella scheda', { err: true }); return; }
+  const bar = (S.meta.settings || {}).barattoloMix ?? null, id = uid('r');
+  await salvaPk({ ...o, tipi: o.tipi.map(x => x.id === t.id ? { ...x, righe: [...x.righe, { id, mix: true, nome: NOME_MIX, qta: 1, ingredienti: [], barattolo: bar, prezzo: centesimi(+bar || 0), manuale: false, agg: Date.now() }] } : x), aggiornato: Date.now() });
+  vai(hrefMix(o, t, { id }));
+});
+A['mx-cerca'] = () => pickerModal({ title: 'Cerca l\'ingrediente', intro: 'L\'ingrediente entra nel mix: poi scrivi i grammi.', onPick: sceltoMix });
+A['mx-annulla'] = () => inCoda(() => cambiaMix(x => {
+  const u = x.ingredienti.slice().sort((a, b) => (b.agg || 0) - (a.agg || 0))[0]; if (!u) return null;
+  const tolto = u.ultimo && r3(u.qta - u.ultimo) > 0 ? u.ultimo : u.qta;
+  toast(`Tolto dal mix: ${qtaIng({ ...u, qta: tolto })} ${u.nome}`);
+  return { ...x, ingredienti: tolto < u.qta ? x.ingredienti.map(i => i.id === u.id ? { ...i, qta: r3(i.qta - tolto), ultimo: null, agg: (i.agg || 1) - 1 } : i) : x.ingredienti.filter(i => i.id !== u.id) };
+}));
+A['mx-togli'] = el => inCoda(() => cambiaMix(x => ({ ...x, ingredienti: x.ingredienti.filter(i => i.id !== el.dataset.i) })));
+A['mx-qta'] = el => inCoda(() => cambiaMix(x => {
+  const i = x.ingredienti.find(y => y.id === el.dataset.i); if (!i) return null;
+  const nq = r3(i.qta + (+el.dataset.d));
+  return { ...x, ingredienti: nq < 1 ? x.ingredienti.filter(y => y.id !== i.id) : x.ingredienti.map(y => y.id === i.id ? { ...y, qta: nq, ultimo: null } : y) };
+}));
+A['mx-peso'] = el => {
+  const { r } = mixCorrente(), i = r && (r.ingredienti || []).find(x => x.id === el.dataset.i), p = i && prodotto(i.prodottoId); if (!p) return;
+  pesoModal(p, { titolo: `${p.nome}: quanto nel mix?`, ok: 'Cambia', iniziale: i.qta, veloci: [50, 100, 150, 200], onOk: kg => inCoda(() => cambiaMix(x => ({ ...x, ingredienti: x.ingredienti.map(y => y.id === i.id ? { ...y, qta: r3(kg), ultimo: null } : y) }))) });
+};
+A['mx-prezzo'] = () => {
+  const { r } = mixCorrente(); if (!r) return;
+  openModal(`${mhead('Prezzo del mix')}
+    <label class="field">Prezzo di un barattolo € <span class="hint">calcolato: ${fmtEuro(calcoloMix(r))}</span><input type="text" inputmode="decimal" id="mxPr" value="${esc(numPk(prezzoMix(r)))}" autocomplete="off"></label>
+    <div class="btn-grid" style="grid-template-columns:1fr 1fr"><button class="btn primary" type="button" id="mxOk">Salva</button><button class="btn" type="button" id="mxCalc">Calcola</button></div>
+    <div class="faint small" style="text-align:center">«Calcola» torna al prezzo fatto dagli ingredienti.</div>`, b => {
+    const i = b.querySelector('#mxPr'); setTimeout(() => { i.focus(); i.select(); }, 50);
+    b.querySelector('#mxOk').onclick = () => { const v = parseEuro(i.value); if (v == null) { toast('Scrivi il prezzo, es. 8,50', { err: true }); return; } closeModal(); inCoda(() => cambiaMix(x => ({ ...x, manuale: true, prezzo: centesimi(v) }))); };
+    b.querySelector('#mxCalc').onclick = () => { closeModal(); inCoda(() => cambiaMix(x => ({ ...x, manuale: false }))); };
+  });
+};
+A['mx-calcola'] = () => inCoda(() => cambiaMix(x => ({ ...x, manuale: false })));
+A['mx-fatto'] = () => inCoda(async () => {
+  const { o, t, r } = mixCorrente(); if (!o || !t) { vai('#pacchi'); return; }
+  if (r && !(r.ingredienti || []).length && o.stato === 'bozza') { await salvaPk({ ...o, tipi: o.tipi.map(x => x.id === t.id ? { ...x, righe: x.righe.filter(y => y.id !== r.id) } : x), aggiornato: Date.now() }); toast('Mix vuoto: tolto dal pacco'); }
+  vai(`#pacco/${encodeURIComponent(o.id)}/${encodeURIComponent(t.id)}`);
+});
 /* COMPONI: come il Banco, ma ogni prodotto scansionato entra in UN pacco (il magazzino si muove solo con «Conferma») */
 function componiPk(o, tipoId) {
   const t = o.tipi.find(x => x.id === tipoId);
@@ -7154,7 +7287,7 @@ function componiPk(o, tipoId) {
     <div class="pk-cm-sub">${b ? (comp > b ? `Oltre di ${fmtEuro(centesimi(comp - b))}` : comp === b ? 'Budget giusto' : `Mancano ${fmtEuro(centesimi(b - comp))}`) + ' · ' : ''}${n === 1 ? '1 prodotto' : n + ' prodotti'}${!cf ? '' : dv === 'budget' ? ` · confezione ${fmtEuro(cf)} compresa` : dv === 'piu' ? ` · confezione +${fmtEuro(cf)}` : ` · confezione ${fmtEuro(cf)}: scegli nella scheda`}${q > 1 ? ` · ordine ${euroG(centesimi(prezzoTipo(t) * q), true)}` : ''}</div>
   </section>`;
   html += `<div class="pk-info">${svgB(bozza ? ICO_PACCO : ICO_OK, 20)}<span>${bozza ? `Componi <b>un</b> pacco: con «Conferma» il magazzino scala tutto${q > 1 ? ' ×' + q : ''}.` : 'Confermato: per cambiarlo tocca «Modifica» nella scheda.'}</span></div>`;
-  if (bozza) html += azioniComp(!!n);
+  if (bozza) html += azioniComp(!!n) + `<button class="mx-apri" type="button" data-act="pk-mix">${svgB(ICO_MIX, 24)}Mix</button>`;
   html += n ? `<div class="bn-sez">Nel pacco · ${n}</div><div class="bn-lista">${righe.map(r => rigaComp(t, r, bozza)).join('')}</div>`
     : invitoScan('Scansiona il primo prodotto', 'Tocca «Scansiona» o usa il lettore. Senza codice: «Cerca».');
   html += `<button class="pk-az primo" type="button" data-act="pk-fatto">${svgB(ICO_OK, 22)}Fatto</button>`;
@@ -7167,6 +7300,7 @@ const azioniComp = attivo => `<div class="bn-azioni quattro">
   <button class="bn-az" type="button" data-act="scrivi-codice">${svgB(ICO_TASTI, 22)}<span>Scrivi</span></button>
   <button class="bn-az" type="button" data-act="pk-c-annulla" ${attivo ? '' : 'disabled'}>${svgB(ICO_UNDO, 22)}<span>Annulla</span></button></div>`;
 function rigaComp(t, r, bozza) {
+  if (r.mix) return rigaMix(t, r, bozza);
   const p = prodotto(r.prodottoId), pr = prezzoRigaPk(r), imp = pr == null ? null : centesimi(pr * r.qta), q = +t.quanti || 1;
   const qt = x => r.sfuso ? (p ? fmtSf(p, x) : fmtKg(x)) : fmtNum(x) + ' pz';
   const sub = [r.sfuso ? 'sfuso · ' + qt(r.qta) : qt(r.qta), q > 1 ? `in tutto ${qt(r3(r.qta * q))}` : '', r.mancanti > 0 ? `${qt(r.mancanti)} non risultavano in negozio` : ''].filter(Boolean).join(' · ');
@@ -7260,6 +7394,16 @@ A['pk-conferma'] = azionePk(async o => {
   for (const t of o.tipi) {
     const righe = [];
     for (const r of t.righe) {
+      if (r.mix) {   // dalla 1.49.0: escono gli ingredienti, ognuno con i suoi prelievi
+        const ingredienti = []; let mi = 0;
+        for (const i of r.ingredienti || []) {
+          const qq = r3(i.qta * r.qta * (+t.quanti || 0));
+          const x = i.prodottoId && prodotto(i.prodottoId) && qq > 0 ? await preleva(i.prodottoId, qq) : { prelievi: [], mancanti: 0 };
+          if (x.mancanti > 0) { manca++; mi++; }
+          ingredienti.push({ ...i, prelievi: x.prelievi, mancanti: x.mancanti });
+        }
+        righe.push({ ...r, ingredienti, mancanti: mi }); continue;
+      }
       const q = r3(r.qta * (+t.quanti || 0));
       const x = r.prodottoId && prodotto(r.prodottoId) && q > 0 ? await preleva(r.prodottoId, q) : { prelievi: [], mancanti: 0 };
       if (x.mancanti > 0) manca++;
@@ -7273,8 +7417,8 @@ A['pk-conferma'] = azionePk(async o => {
 });
 A['pk-modifica'] = azionePk(async o => {
   if (o.stato === 'bozza') return;
-  for (const t of o.tipi) for (const r of t.righe) if ((r.prelievi || []).length) await muovi(r.prelievi, 1);
-  await salvaPk({ ...o, stato: 'bozza', confermatoIl: null, prontoIl: null, ritiratoIl: null, aggiornato: Date.now(), tipi: o.tipi.map(t => ({ ...t, righe: t.righe.map(({ prelievi, mancanti, ...r }) => r) })) });
+  for (const pr of prelieviPk(o)) await muovi(pr, 1);
+  await salvaPk({ ...o, stato: 'bozza', confermatoIl: null, prontoIl: null, ritiratoIl: null, aggiornato: Date.now(), tipi: o.tipi.map(t => ({ ...t, righe: t.righe.map(({ prelievi, mancanti, ...r }) => r.mix ? { ...r, ingredienti: (r.ingredienti || []).map(({ prelievi: _p, mancanti: _m, ...i }) => i) } : r) })) });
   toast('I prodotti sono tornati in magazzino: ora puoi cambiare i pacchi'); render();
 });
 A['pk-pronto'] = azionePk(async o => {
@@ -7306,7 +7450,7 @@ A['pk-elimina'] = async () => {
   const conf = o.stato !== 'bozza', pag = [...S.vendite.values()].some(v => v.pacco === o.id);
   if (!(await confirmBox(`Elimino l'ordine di ${o.nome || 'senza nome'}?${conf ? ' I prodotti tornano in magazzino.' : ''}${pag ? ' Esce anche dal fatturato.' : ''}`, { ok: 'Elimina', danger: true }))) return;
   await inCoda(async () => {
-    if (conf) for (const t of o.tipi) for (const r of t.righe) if ((r.prelievi || []).length) await muovi(r.prelievi, 1);
+    if (conf) for (const pr of prelieviPk(o)) await muovi(pr, 1);
     for (const v of [...S.vendite.values()].filter(v => v.pacco === o.id)) await remove('vendite', v.id);
     await remove('pacchi', o.id);
   });

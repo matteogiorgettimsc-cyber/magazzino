@@ -35,7 +35,7 @@ async def main():
             async def vai(h): await pg.evaluate(f"location.hash = '{h}'"); await pg.wait_for_timeout(600)
             T = f'[{larg}] '
             await vai('#pacchi')
-            ok(T + 'versione 1.48.0', await pg.evaluate('window.__app.VERSIONE') == '1.48.0')
+            ok(T + 'versione 1.48.0 o dopo', tuple(map(int, (await pg.evaluate('window.__app.VERSIONE')).split('.'))) >= (1, 48, 0))
             stat = await pg.evaluate("[...document.querySelectorAll('.pk-h-stat > *')].map(e => e.innerText.replace(/\\s+/g, ' ').trim())")
             ok(T + 'riquadro: da fare, confermati, da ritirare (3 pacchi pronti)', stat == ['30 da fare', '8 confermati', '3 da ritirare'], stat)
             ok(T + 'i pronti restano fra gli aperti', await pg.locator('.pk-riga[href="#pacco/k2"]').count() == 1 and await pg.locator('.pk-riga[href="#pacco/k3"]').count() == 1)
